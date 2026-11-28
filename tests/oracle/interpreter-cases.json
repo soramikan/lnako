@@ -895,6 +895,58 @@
     "source": "●Gとは\n　それは関数\n　　それは関数\n　　　それは6\n　　ここまで\n　ここまで\nここまで\nG()()()を表示\n●(Xを)Hとは\n　それは関数(A)\n　　それは関数(B)\n　　　それはX+A+B\n　　ここまで\n　ここまで\nここまで\nH(1)(2)(3)を表示\n●Jとは\n　それは関数(A)\n　　それはA*10\n　ここまで\nここまで\nJ()(5)を表示\n●Kとは\n　それは関数\n　　それは[1,2,3]\n　ここまで\nここまで\n(K()())[1]を表示\n(K()())@0を表示\n(K()()).xを表示\n"
   },
   {
+    "id": "loop-josi-range-end-op-issue301",
+    "source": "A=[10,20,30]\nIを0からAの要素数-1まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-end-bare-issue301",
+    "source": "A=[10,20,30]\nIを0からAの要素数まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-start-op-issue301",
+    "source": "A=[10,20,30]\nIをAの要素数-1から4まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-inc-op-issue301",
+    "source": "A=[10,20,30]\nIを1から7までAの要素数-1ずつ増繰返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-dec-op-issue301",
+    "source": "A=[10,20,30]\nIを7から1までAの要素数-1ずつ減繰返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-object-end-op-issue301",
+    "source": "A=[10,20,30]\nIで1からAの要素数-1までの範囲を繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-object-start-op-issue301",
+    "source": "A=[10,20,30]\nIでAの要素数-1から4までの範囲を繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-range-object-inc-op-issue301",
+    "source": "A=[10,20,30]\nIで1から7の範囲をAの要素数-1ずつ増繰返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-count-op-issue301",
+    "source": "N=0\nA=[10,20,30]\nAの要素数-1回\nN=N+1\nNを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-count-bare-issue301",
+    "source": "A=[10,20,30]\nAの要素数回\n「x」を表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-while-op-issue301",
+    "source": "N=0\nNの絶対値+1<3の間\nN=N+1\nNを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-foreach-op-issue301",
+    "source": "「a,b」を「,」で区切 & 「x」を反復\n対象を表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-sequence-range-op-issue301",
+    "source": "A=[10,20,30]\n「前」と表示してIを0からAの要素数-1まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
     "id": "for-josi-arg-order-issue118",
     "source": "Nを3まで1から繰り返す\nNを表示\nここまで\n1からNで3まで繰り返す\nNを表示\nここまで\n1までNで5から減繰返す\nNを表示\nここまで\nA=1\nNでAからA+2まで繰り返す\nNを表示\nここまで\n2ずつ1からNで5まで増繰返す\nNを表示\nここまで\nそれ=9\n3回繰り返す\n「{それ}」を表示\nここまで\n「後:{それ}」を表示\n「回数:{回数}」を表示\n"
   },

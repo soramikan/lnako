@@ -5,6 +5,7 @@ const parser_mod = @import("../parser.zig");
 const builder = @import("builder.zig");
 const expressions = @import("expressions.zig");
 const helpers = @import("helpers.zig");
+const builtin_josi = @import("../builtin_josi.zig");
 
 const Parser = parser_mod.Parser;
 const ParseFailure = parser_mod.ParseFailure;
@@ -26,154 +27,215 @@ pub fn resolveCommandName(
     start: Token,
     arguments: *std.ArrayList(*ast.Node),
     chained_calls: *std.ArrayList(*ast.Node),
+    /// この文で新規のループ引数組み立て経路（`push_for_loop`）を通ったか。
+    /// ループ確定時の深さ検査を、今回追加・変更した経路の引数だけに限定する。
+    loop_argument_path: *bool,
 ) ParseFailure!?*ast.Node {
     // 助詞付きの既知命令名は、公式`yCallFunc`と同じく命令として呼び出し、
     // 結果を次の命令の引数にする（`「abc」の要素数を表示`）。長い連鎖でも
     // プロセススタックを消費しないよう、再帰せず反復して解決する。
-    while (self.isChainedBuiltinCommand(self.peek())) _ = try self.callChainedBuiltinCommand(arguments);
-    // 助詞付きの識別子の直後に別の命令名が続く場合、手前は命令ではなく
-    // 引数として扱う。例: `201でHを簡易HTTPサーバヘッダ出力`。
-    // 「して」などの連文助詞と「には」のコールバック構文は従来どおり
-    // その位置の識別子を命令として確定する。条件助詞（`ならば`等）は
-    // 命令呼出しを条件文へ昇格させるため、引数として扱わない。
-    if (self.peek().josi.len > 0 and
-        !isSequenceJosi(self.peek().josi) and
-        !isImplicitCallbackJosi(self.peek().josi) and
-        !isConditionalJosi(self.peek().josi) and
-        self.peekAhead(1).kind == .identifier)
-    {
-        return null;
-    }
-    // ループの語の直前にある未知の識別子も命令ではなく引数とする。
-    // 公式はfunclist外の名をwordとしてスタックへ積むため、`AをBで反復`の
-    // Bは命令呼出しではなく反復の変数になる。`1からNで3まで繰り返す`のように
-    // 識別子とループの語の間に別の引数が挟まる場合も同じく引数として扱う
-    // （公式のyForが助詞でスタックから取り出すため）。
-    // 「して」などの連文助詞・「には」のコールバック・条件助詞は文として
-    // 確定する構文なので、従来どおり直後のループ語のみを見る。
-    if (!self.isKnownCommandName(self.peek().value)) {
-        const josi = self.peek().josi;
-        const loop_follows = self.atLoopKeywordAhead(1) or
-            (josi.len > 0 and !isSequenceJosi(josi) and
-                !isImplicitCallbackJosi(josi) and !isConditionalJosi(josi) and
-                self.atForLoopKeywordAhead(false));
-        if (loop_follows) return null;
-    }
-    // 配列添字・プロパティ・@参照の直後に助詞が続く場合、識別子は命令名ではなく値として続行する。
-    // 例: `1をA[0]に代入`, `1をA$fooに代入`。
-    const next_kind = self.peekAhead(1).kind;
-    if (next_kind == .left_bracket or next_kind == .at or next_kind == .property) return null;
-    // 公式はfunclistにない語を値としてスタックへ積む。助詞付きの未知語を
-    // 命令へ昇格すると、`「しんぶんし」でCから「ん」を文字検索`の`Cから`の
-    // ような変数引数が未定義関数呼出しになる。連文・条件・コールバック助詞や、
-    // 丁寧表現など命令名の末尾になり得る助詞は従来どおり命令として扱う。
-    if (!self.isKnownCommandName(self.peek().value) and
-        !isJapaneseCommandName(self.peek().value) and
-        isValueParticleJosi(self.peek().josi))
-    {
-        // 取り込み先で定義される関数は、このファイルの構文解析時点では
-        // funclistに無い。公式`yReturn`は直前に呼び出されたfunc tokenの
-        // 結果を戻り値にするため、`2を倍算で戻る`の`倍算`を値として固定せず、
-        // 実引数を付けた呼出し候補（wordノード）として残す。意味解析で
-        // 関数へ解決できれば呼出し、変数なら通常の語として扱われる。
-        const josi = self.peek().josi;
-        if (self.peekAhead(1).kind == .keyword_return and
-            (std.mem.eql(u8, josi, "で") or std.mem.eql(u8, josi, "を")))
+    // 同じループヘッダー内で後続の命令を解決する間は、最初に見つけた
+    // ループの語までの走査結果を再利用する（長い演算連鎖で再走査しない）。
+    var in_loop_header = false;
+    // この新経路が積むループ用呼出しと後続二項演算子を各1段として数える。
+    // 公式`yCall`のスタックと同じ左深いASTになるため、既存の再帰下降上限
+    // （`max_parse_nesting_depth`）を超える長い連鎖を解析前に拒否する。
+    var loop_chain_depth: usize = 0;
+    command_loop: while (true) {
+        while (self.isChainedBuiltinCommand(self.peek())) _ = try self.callChainedBuiltinCommand(arguments);
+        // 助詞付きの識別子の直後に別の命令名が続く場合、手前は命令ではなく
+        // 引数として扱う。例: `201でHを簡易HTTPサーバヘッダ出力`。
+        // 「して」などの連文助詞と「には」のコールバック構文は従来どおり
+        // その位置の識別子を命令として確定する。条件助詞（`ならば`等）は
+        // 命令呼出しを条件文へ昇格させるため、引数として扱わない。
+        if (self.peek().josi.len > 0 and
+            !isSequenceJosi(self.peek().josi) and
+            !isImplicitCallbackJosi(self.peek().josi) and
+            !isConditionalJosi(self.peek().josi) and
+            self.peekAhead(1).kind == .identifier)
         {
-            const command = self.advance();
-            const candidate = try builder.makeNodeWithChildren(self, .word, command, try arguments.toOwnedSlice(self.allocator));
-            candidate.value = command.value;
-            candidate.end_span = command.span;
-            // 候補が変数・未定義名に解決した場合、保持した実引数を捨てずに
-            // 意味解析で『戻』文の未解決引数として診断する。
-            candidate.pending_return_arguments = true;
-            arguments.* = .empty;
-            try arguments.*.append(self.allocator, candidate);
             return null;
         }
-        return null;
-    }
-    // 助詞なし識別子の直後が『(』ならC風呼出しの式。公式`yCallFunc`の括弧呼出しは
-    // 括弧内の引数だけを使い、直前のスタックを消費しない（`5をF(1)`は『5を』が
-    // 未解決の単語になる）。命令として確定せず式の解析へ委ねる
-    // （`範囲をF(1)ずつ増繰返す`の`F(1)`は増分の式になる）。
-    // 二項演算子が続く場合も同様で、`AからA+2まで繰り返す`の`A+2`のように
-    // 式の一部として扱う。
-    if (self.peek().josi.len == 0 and
-        (next_kind == .left_paren or helpers.operatorInfo(next_kind) != null)) return null;
-    if ((self.identifierValue("増") or self.identifierValue("減")) and self.peekAhead(1).kind == .keyword_repeat) {
-        return try self.parseFor(start, self.rangeArguments(arguments, chained_calls));
-    }
-    const command = self.advance();
-    if (std.mem.eql(u8, command.value, "実行速度優先") or std.mem.eql(u8, command.value, "パフォーマンスモニタ適用")) {
-        const option = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else try builder.nop(self, start);
+        // ループの語の直前にある未知の識別子も命令ではなく引数とする。
+        // 公式はfunclist外の名をwordとしてスタックへ積むため、`AをBで反復`の
+        // Bは命令呼出しではなく反復の変数になる。`1からNで3まで繰り返す`のように
+        // 識別子とループの語の間に別の引数が挟まる場合も同じく引数として扱う
+        // （公式のyForが助詞でスタックから取り出すため）。
+        // 「して」などの連文助詞・「には」のコールバック・条件助詞は文として
+        // 確定する構文なので、従来どおり直後のループ語のみを見る。
+        if (!self.isKnownCommandName(self.peek().value)) {
+            const josi = self.peek().josi;
+            const loop_follows = self.atLoopKeywordAhead(1) or
+                (josi.len > 0 and !isSequenceJosi(josi) and
+                    !isImplicitCallbackJosi(josi) and !isConditionalJosi(josi) and
+                    self.atForLoopKeywordAhead(false));
+            if (loop_follows) return null;
+        }
+        // 配列添字・プロパティ・@参照の直後に助詞が続く場合、識別子は命令名ではなく値として続行する。
+        // 例: `1をA[0]に代入`, `1をA$fooに代入`。
+        const next_kind = self.peekAhead(1).kind;
+        if (next_kind == .left_bracket or next_kind == .at or next_kind == .property) return null;
+        // 公式はfunclistにない語を値としてスタックへ積む。助詞付きの未知語を
+        // 命令へ昇格すると、`「しんぶんし」でCから「ん」を文字検索`の`Cから`の
+        // ような変数引数が未定義関数呼出しになる。連文・条件・コールバック助詞や、
+        // 丁寧表現など命令名の末尾になり得る助詞は従来どおり命令として扱う。
+        if (!self.isKnownCommandName(self.peek().value) and
+            !isJapaneseCommandName(self.peek().value) and
+            isValueParticleJosi(self.peek().josi))
+        {
+            // 取り込み先で定義される関数は、このファイルの構文解析時点では
+            // funclistに無い。公式`yReturn`は直前に呼び出されたfunc tokenの
+            // 結果を戻り値にするため、`2を倍算で戻る`の`倍算`を値として固定せず、
+            // 実引数を付けた呼出し候補（wordノード）として残す。意味解析で
+            // 関数へ解決できれば呼出し、変数なら通常の語として扱われる。
+            const josi = self.peek().josi;
+            if (self.peekAhead(1).kind == .keyword_return and
+                (std.mem.eql(u8, josi, "で") or std.mem.eql(u8, josi, "を")))
+            {
+                const command = self.advance();
+                const candidate = try builder.makeNodeWithChildren(self, .word, command, try arguments.toOwnedSlice(self.allocator));
+                candidate.value = command.value;
+                candidate.end_span = command.span;
+                // 候補が変数・未定義名に解決した場合、保持した実引数を捨てずに
+                // 意味解析で『戻』文の未解決引数として診断する。
+                candidate.pending_return_arguments = true;
+                arguments.* = .empty;
+                try arguments.*.append(self.allocator, candidate);
+                return null;
+            }
+            return null;
+        }
+        // この命令呼出しがループの引数スタックへ残るか。助詞なしの命令は直後の
+        // 演算子が、助詞付きの命令はそのままループの語まで続く場合だけ残る。
+        // ループを含まない文は従来どおり式解析・既存の連鎖経路へ流す。
+        const command_token = self.peek();
+        const loop_header = in_loop_header or ((if (command_token.josi.len > 0)
+            self.atLoopKeywordAfterCommand(1)
+        else
+            helpers.operatorInfo(next_kind) != null and self.atLoopKeywordAfterCommand(1)) and
+            self.commandTakesAnyArgument(command_token, arguments));
+        // 助詞なし識別子の直後が『(』ならC風呼出しの式。公式`yCallFunc`の括弧呼出しは
+        // 括弧内の引数だけを使い、直前のスタックを消費しない（`5をF(1)`は『5を』が
+        // 未解決の単語になる）。命令として確定せず式の解析へ委ねる
+        // （`範囲をF(1)ずつ増繰返す`の`F(1)`は増分の式になる）。
+        // 二項演算子が続く場合も同様で、`AからA+2まで繰り返す`の`A+2`のように
+        // 式の一部として扱う。ループ引数になる既知命令の直後の演算子だけは、
+        // 公式`yCall`が`yGetArgOperator`で呼出し結果へ適用する（`Aの要素数-1回`）。
+        if (command_token.josi.len == 0 and
+            (next_kind == .left_paren or helpers.operatorInfo(next_kind) != null))
+        {
+            if (next_kind == .left_paren) return null;
+            if (!self.isKnownCommandName(command_token.value) or !loop_header) return null;
+        }
+        if ((self.identifierValue("増") or self.identifierValue("減")) and self.peekAhead(1).kind == .keyword_repeat) {
+            const loop_arguments = self.rangeArguments(arguments, chained_calls);
+            if (loop_argument_path.*) try self.checkLoopArgumentDepth(loop_arguments, start);
+            return try self.parseFor(start, loop_arguments);
+        }
+        const select_loop_arguments = loop_header and
+            !isSequenceJosi(command_token.josi) and !isConditionalJosi(command_token.josi) and
+            self.isBuiltinCommandName(command_token.value);
+        const command = self.advance();
+        if (std.mem.eql(u8, command.value, "実行速度優先") or std.mem.eql(u8, command.value, "パフォーマンスモニタ適用")) {
+            const option = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else try builder.nop(self, start);
+            if (chained_calls.items.len > 0) {
+                const statement = try self.parseScopedMode(start, command, option);
+                try chained_calls.append(self.allocator, statement);
+                return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
+            }
+            return try self.parseScopedMode(start, command, option);
+        }
+        if (std.mem.eql(u8, command.value, "条件分岐")) {
+            const condition = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else return self.fail(.invalid_control_statement, "『条件分岐』の値が必要です", command);
+            if (chained_calls.items.len > 0) {
+                const statement = try self.parseSwitch(start, condition);
+                try chained_calls.append(self.allocator, statement);
+                return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
+            }
+            return try self.parseSwitch(start, condition);
+        }
+        if (try self.parseJapaneseCommand(start, command, arguments.items)) |statement| {
+            if (chained_calls.items.len > 0) {
+                try chained_calls.append(self.allocator, statement);
+                return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
+            }
+            return statement;
+        }
+        if (isImplicitCallbackJosi(command.josi)) {
+            const statement = try self.parseImplicitCallbackCall(command, arguments.items);
+            if (chained_calls.items.len > 0) {
+                try chained_calls.append(self.allocator, statement);
+                return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
+            }
+            return statement;
+        }
+        // 助詞なし命令名の直後が『(』ならC風呼出し。公式`yCallFunc`の括弧呼出しは
+        // 括弧内の引数だけを使い、直前のスタックを消費しない（`5をF(1)`では
+        // 『5を』が未解決の単語になる）。保留中の引数は呼出しへ渡さず残し、
+        // `範囲をF(1)ずつ増繰返す`では範囲が繰り返しの引数になる。
+        // 助詞呼出しは公式`yCallFunc`と同じく、命令の助詞スロットに一致する値だけを
+        // 末尾側から取り出し、ループの変数・開始値・終了値などは保留したままにする。
+        var no_arguments: [0]*ast.Node = .{};
+        const call_arguments: []*ast.Node = if (command.josi.len == 0 and self.at(.left_paren))
+            no_arguments[0..]
+        else if (select_loop_arguments)
+            try self.takeCommandArguments(command, arguments)
+        else
+            try arguments.toOwnedSlice(self.allocator);
+        const call = try self.makeCommandCall(command, call_arguments);
+        // 『戻る』の直前の助詞付き呼出しは、公式`yReturn`の`popStack(['で','を'])`
+        // と同じく呼出し結果を戻り値にする（`「abc」の要素数で戻る`は3を返す）。
+        // 連文の途中でも、先行呼出しは連文ノード群として保持したまま最後の
+        // 呼出しを戻り値へ渡す（`keyword_return`側の分岐がブロックを組み立てる）。
+        // ただし条件助詞（`ならば`等）は条件文へ昇格するため、呼出しを返して
+        // `parseStatement`の`parseIfThen`へ委ねる（`等しいならば戻る`は条件文）。
+        if (command.josi.len > 0 and !isConditionalJosi(command.josi) and self.at(.keyword_return)) {
+            arguments.* = .empty;
+            try arguments.*.append(self.allocator, call);
+            return null;
+        }
+        // 公式`yCallFunc`は助詞付き呼出しの結果をスタックへ積み、`yCall`が続く
+        // 演算子を`yGetArgOperator`で適用する。ループの引数になる呼出しも同じく
+        // 積み、次の命令・制御構文へ渡す。連文（『して』等）と条件助詞は文の
+        // 区切りなので従来の分岐に委ねる。
+        const operator_follows = helpers.operatorInfo(self.peek().kind) != null;
+        const push_for_loop = loop_header and !isSequenceJosi(command.josi) and !isConditionalJosi(command.josi);
+        if (push_for_loop) {
+            loop_argument_path.* = true;
+            loop_chain_depth += 1;
+            if (operator_follows) loop_chain_depth += 1;
+            if (self.nesting_depth + loop_chain_depth > parser_mod.max_parse_nesting_depth)
+                return self.fail(.nesting_too_deep, "式や命令の入れ子が深すぎます", self.peek());
+            in_loop_header = true;
+            const result = if (operator_follows) try expressions.parseOperatorTail(self, call, 0) else call;
+            try arguments.append(self.allocator, result);
+            // 呼出し結果を引数に取る既知命令が続く場合も、公式と同じく
+            // スタックへ積んだまま次の命令を解決する（`Aの要素数-1を表示`）。
+            if (self.at(.identifier) and self.isKnownCommandName(self.peek().value))
+                continue :command_loop;
+            return null;
+        }
+        // 助詞付きの関数呼出しの直後にループの語が続く場合、公式`yCall`は
+        // 呼出しをスタックに積んだまま制御構文へ渡す（`Aが5以下の間`は
+        // `以下(A,5)`を条件とする`間`になる）。呼出しを引数として保持し、
+        // 文の解析を続けて制御構文の分岐へ委ねる。
+        if (command.josi.len > 0 and chained_calls.items.len == 0 and self.atForLoopKeywordAhead(isSequenceJosi(command.josi))) {
+            arguments.* = .empty;
+            try arguments.*.append(self.allocator, call);
+            return null;
+        }
+        if (isSequenceJosi(command.josi)) {
+            try chained_calls.append(self.allocator, call);
+            arguments.* = .empty;
+            try arguments.*.append(self.allocator, try self.implicitIt(command));
+            return null;
+        }
         if (chained_calls.items.len > 0) {
-            const statement = try self.parseScopedMode(start, command, option);
-            try chained_calls.append(self.allocator, statement);
+            try chained_calls.append(self.allocator, call);
             return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
         }
-        return try self.parseScopedMode(start, command, option);
+        return call;
     }
-    if (std.mem.eql(u8, command.value, "条件分岐")) {
-        const condition = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else return self.fail(.invalid_control_statement, "『条件分岐』の値が必要です", command);
-        if (chained_calls.items.len > 0) {
-            const statement = try self.parseSwitch(start, condition);
-            try chained_calls.append(self.allocator, statement);
-            return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
-        }
-        return try self.parseSwitch(start, condition);
-    }
-    if (try self.parseJapaneseCommand(start, command, arguments.items)) |statement| {
-        if (chained_calls.items.len > 0) {
-            try chained_calls.append(self.allocator, statement);
-            return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
-        }
-        return statement;
-    }
-    if (isImplicitCallbackJosi(command.josi)) {
-        const statement = try self.parseImplicitCallbackCall(command, arguments.items);
-        if (chained_calls.items.len > 0) {
-            try chained_calls.append(self.allocator, statement);
-            return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
-        }
-        return statement;
-    }
-    // 助詞なし命令名の直後が『(』ならC風呼出し。公式`yCallFunc`の括弧呼出しは
-    // 括弧内の引数だけを使い、直前のスタックを消費しない（`5をF(1)`では
-    // 『5を』が未解決の単語になる）。保留中の引数は呼出しへ渡さず残し、
-    // `範囲をF(1)ずつ増繰返す`では範囲が繰り返しの引数になる。
-    const call = try self.makeCommandCall(command, if (command.josi.len == 0 and self.at(.left_paren)) &[_]*ast.Node{} else try arguments.toOwnedSlice(self.allocator));
-    // 『戻る』の直前の助詞付き呼出しは、公式`yReturn`の`popStack(['で','を'])`
-    // と同じく呼出し結果を戻り値にする（`「abc」の要素数で戻る`は3を返す）。
-    // 連文の途中でも、先行呼出しは連文ノード群として保持したまま最後の
-    // 呼出しを戻り値へ渡す（`keyword_return`側の分岐がブロックを組み立てる）。
-    // ただし条件助詞（`ならば`等）は条件文へ昇格するため、呼出しを返して
-    // `parseStatement`の`parseIfThen`へ委ねる（`等しいならば戻る`は条件文）。
-    if (command.josi.len > 0 and !isConditionalJosi(command.josi) and self.at(.keyword_return)) {
-        arguments.* = .empty;
-        try arguments.*.append(self.allocator, call);
-        return null;
-    }
-    // 助詞付きの関数呼出しの直後にループの語が続く場合、公式`yCall`は
-    // 呼出しをスタックに積んだまま制御構文へ渡す（`Aが5以下の間`は
-    // `以下(A,5)`を条件とする`間`になる）。呼出しを引数として保持し、
-    // 文の解析を続けて制御構文の分岐へ委ねる。
-    if (command.josi.len > 0 and chained_calls.items.len == 0 and self.atForLoopKeywordAhead(isSequenceJosi(command.josi))) {
-        arguments.* = .empty;
-        try arguments.*.append(self.allocator, call);
-        return null;
-    }
-    if (isSequenceJosi(command.josi)) {
-        try chained_calls.append(self.allocator, call);
-        arguments.* = .empty;
-        try arguments.*.append(self.allocator, try self.implicitIt(command));
-        return null;
-    }
-    if (chained_calls.items.len > 0) {
-        try chained_calls.append(self.allocator, call);
-        return try builder.makeNodeWithChildren(self, .block, start, try chained_calls.toOwnedSlice(self.allocator));
-    }
-    return call;
 }
 
 /// 連文（『して』等）で積み上げた呼出しがある文をblockへまとめて返す。
@@ -343,6 +405,113 @@ pub fn rangeCallParts(self: *Parser, command: Token, items: []*ast.Node) ParseFa
         position += 1;
     }
     return .{ .call_arguments = call_arguments, .remaining = remaining };
+}
+
+/// 命令の助詞スロットに一致する保留引数が1つ以上あるか。ループヘッダー内でも
+/// 助詞が全く一致しない命令（`Aの配列複製を反復`の『配列複製』など）は
+/// 従来どおり全引数を渡す経路へ戻すための判定に使う。
+pub fn commandTakesAnyArgument(self: *Parser, command: Token, arguments: *std.ArrayList(*ast.Node)) bool {
+    if (isUserFunctionName(self, command.value)) return false;
+    const spec = builtin_josi.findJosi(command.value) orelse return false;
+    if (spec.slot_starts.len == 0) return false;
+    for (arguments.items) |argument| {
+        var slot: usize = 0;
+        while (slot < spec.slot_starts.len) : (slot += 1) {
+            const start = spec.slot_starts[slot];
+            const end = if (slot + 1 < spec.slot_starts.len) spec.slot_starts[slot + 1] else spec.josi.len;
+            if (josiSlotMatches(spec.josi[start..end], argument.josi)) return true;
+        }
+    }
+    return false;
+}
+
+/// 公式`yCallFunc`と同じ助詞スロット順で、保留中の引数から呼出しへ渡す値だけを
+/// 選ぶ。各スロットは末尾側から一致する値を1つ取り出し（複数異表記は同じ
+/// スロット）、スロットへ割り当てられない値は`arguments`へ残す。ループの
+/// 変数・開始値・終了値・増分は呼出しの助詞と一致しないため外側へ残り、
+/// 直後の`parseFor`などが従来どおり助詞で取り出せる。
+/// 保留中の全引数がスロットへ収まる場合は公式の並びと一致するので、
+/// 意味解析の助詞照合を変えないよう元の順序をそのまま返す。
+pub fn takeCommandArguments(self: *Parser, command: Token, arguments: *std.ArrayList(*ast.Node)) ParseFailure![]*ast.Node {
+    const original = try self.allocator.dupe(*ast.Node, arguments.items);
+    // 同名のユーザー定義関数がある場合は、その仮引数の助詞が組み込みと
+    // 異なり得るため、組み込みの助詞スロットを適用しない。
+    if (isUserFunctionName(self, command.value)) {
+        arguments.clearRetainingCapacity();
+        return original;
+    }
+    const spec = builtin_josi.findJosi(command.value) orelse {
+        arguments.clearRetainingCapacity();
+        return original;
+    };
+    if (spec.slot_starts.len == 0) {
+        arguments.clearRetainingCapacity();
+        return original;
+    }
+    const slot_count = spec.slot_starts.len;
+    // 可変長の末尾スロットは公式`yCallFunc`と同じく最初に処理し、助詞が一致する
+    // 引数を元の並びのまま全て取り出す（`1と2を合計`）。
+    var variable_arguments: std.ArrayList(*ast.Node) = .empty;
+    defer variable_arguments.deinit(self.allocator);
+    const fixed_count = if (spec.is_variable) slot_count - 1 else slot_count;
+    if (spec.is_variable) {
+        const start = spec.slot_starts[slot_count - 1];
+        var index: usize = 0;
+        while (index < arguments.items.len) {
+            if (!josiSlotMatches(spec.josi[start..], arguments.items[index].josi)) {
+                index += 1;
+                continue;
+            }
+            try variable_arguments.append(self.allocator, arguments.orderedRemove(index));
+        }
+    }
+    const assigned = try self.allocator.alloc(?*ast.Node, fixed_count);
+    @memset(assigned, null);
+    var slot = fixed_count;
+    while (slot > 0) {
+        slot -= 1;
+        const start = spec.slot_starts[slot];
+        const end = if (slot + 1 < slot_count) spec.slot_starts[slot + 1] else spec.josi.len;
+        var index = arguments.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (!josiSlotMatches(spec.josi[start..end], arguments.items[index].josi)) continue;
+            assigned[slot] = arguments.orderedRemove(index);
+            break;
+        }
+    }
+    var selected_count: usize = variable_arguments.items.len;
+    for (assigned) |item| {
+        if (item != null) selected_count += 1;
+    }
+    if (selected_count == original.len) {
+        arguments.clearRetainingCapacity();
+        return original;
+    }
+    const selected = try self.allocator.alloc(*ast.Node, selected_count);
+    var position: usize = 0;
+    for (assigned) |item| {
+        if (item) |node| {
+            selected[position] = node;
+            position += 1;
+        }
+    }
+    for (variable_arguments.items) |node| {
+        selected[position] = node;
+        position += 1;
+    }
+    return selected;
+}
+
+/// 助詞スロットの異表記一覧に`josi`が一致するか。空文字列の異表記は
+/// 助詞なしの値を表す（公式`popStack('')`）。
+fn josiSlotMatches(alternatives: []const []const u8, josi: []const u8) bool {
+    for (alternatives) |candidate| {
+        if (candidate.len == 0) {
+            if (josi.len == 0) return true;
+        } else if (std.mem.eql(u8, candidate, josi)) return true;
+    }
+    return false;
 }
 
 /// 現在位置の助詞付き命令を呼び出し、結果を引数リストへ置き換える。
