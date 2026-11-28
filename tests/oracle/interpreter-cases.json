@@ -16,6 +16,26 @@
     "source": "N=3\n(N>0)の間、繰り返す\nNを表示\nN=N-1\nここまで\n"
   },
   {
+    "id": "forever-alias-spelling",
+    "source": "N=0\n永遠に繰り返す\n  N=N+1\n  Nを表示\n  もしN=3ならば抜ける\nここまで\n「DONE」と表示\n"
+  },
+  {
+    "id": "forever-alias-comma-space",
+    "source": "N=0\n永遠に、 繰り返す\n  N=N+1\n  Nを表示\n  もしN=2ならば抜ける\nここまで\n「DONE」と表示\n"
+  },
+  {
+    "id": "forever-alias-short",
+    "source": "N=0\n永遠に繰返す\n  N=N+1\n  Nを表示\n  もしN=2ならば抜ける\nここまで\n「DONE」と表示\n"
+  },
+  {
+    "id": "forever-alias-indent",
+    "source": "💡インデント構文\nN=0\n永遠に繰り返す\n  N=N+1\n  Nを表示\n  もしN=2ならば抜ける\n「DONE」と表示\n"
+  },
+  {
+    "id": "forever-alias-dncl2",
+    "source": "!DNCL2\nN=0\n永遠に繰り返す:\n  N=N+1\n  Nを表示\n  もしN=2ならば抜ける\n「DONE」と表示\n"
+  },
+  {
     "id": "post-test-loop",
     "source": "N=0\n後判定\nN=N+1\nNを表示\nここまでN>=3になるまで\n"
   },
