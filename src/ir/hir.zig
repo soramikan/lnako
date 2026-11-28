@@ -332,10 +332,19 @@ const Lowerer = struct {
             };
             return self.addNode(.nop, node.span, &.{});
         }
-        const implicit_function = self.implicitFunction(node);
-        const completion = try self.argumentCompletionPlan(node);
+        // `{関数}`仮引数へ渡す関数参照。公式は呼出し先の名前を関数値にし、
+        // C風呼出しの実引数式は評価しない（`func_pointer`のcodegen）。
+        // 呼出し先が変数の場合は`resolveCallTarget`が変数値を返すため、
+        // 関数値生成ではなく変数読み出しになる。
+        const function_pointer_argument = node.function_pointer_argument;
+        const function_pointer_value = node.function_pointer_value;
+        const discarded_children = function_pointer_argument or function_pointer_value;
+        const implicit_function = if (discarded_children) null else self.implicitFunction(node);
+        const completion = if (discarded_children) null else try self.argumentCompletionPlan(node);
         var child_ids: []NodeId = undefined;
-        if (completion) |plan| {
+        if (discarded_children) {
+            child_ids = &.{};
+        } else if (completion) |plan| {
             // 公式`yCallFunc`と同じ助詞補完。省略された引数は変数「それ」を渡す。
             child_ids = try self.allocator.alloc(NodeId, plan.operands.len);
             for (plan.operands, 0..) |operand, index| {
@@ -348,7 +357,11 @@ const Lowerer = struct {
             child_ids = try self.allocator.alloc(NodeId, if (implicit_function != null) 0 else node.children.len);
             for (node.children, 0..) |child, index| child_ids[index] = try self.lowerNode(child, module_index);
         }
-        const kind: Kind = switch (node.kind) {
+        const kind: Kind = if (function_pointer_value)
+            (if (self.bindingIsLocal(node)) .load_local else .load_global)
+        else if (function_pointer_argument)
+            .closure
+        else switch (node.kind) {
             // .import はこの関数の先頭でcall/nopに変換済みのためここへは来ない
             .import, .nop, .eol, .run_mode, .function_definition, .test_definition => .nop,
             .speed_mode => .speed_mode,
@@ -391,7 +404,7 @@ const Lowerer = struct {
         };
         const id = try self.addNode(kind, node.span, child_ids);
         var result = &self.nodes.items[id];
-        result.type_hint = typeHint(node.kind);
+        result.type_hint = if (function_pointer_argument and !function_pointer_value) .function else typeHint(node.kind);
         const fallback_name = if (node.kind == .word) node.value else node.name;
         result.name = try self.resolvedName(node, fallback_name);
         result.text = try self.allocator.dupe(u8, node.value);

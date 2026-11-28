@@ -17,6 +17,9 @@ pub const Code = enum {
     duplicate_symbol,
     undefined_symbol,
     invalid_argument_count,
+    /// `{関数}`仮引数へ関数参照以外の値を渡した。公式`yCallFunc`は
+    /// `func`トークン以外を『引数『F』には関数オブジェクトが必要です』にする。
+    invalid_function_pointer,
     assign_to_constant,
     /// 組み込み命令名（公式の`func token`）への代入。v3.1.21で廃止された
     /// 代入的呼出しに当たり、公式は構文エラー『関数『X』に代入できません』にする。

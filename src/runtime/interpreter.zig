@@ -15,6 +15,7 @@ pub const Interpreter = state.Interpreter;
 
 pub const tests = @import("interpreter/tests.zig");
 pub const exception_boundary_tests = @import("interpreter/exception_boundaries_test.zig");
+pub const func_pointer_parameter_tests = @import("interpreter/func_pointer_parameter_test.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

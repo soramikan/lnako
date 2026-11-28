@@ -59,6 +59,10 @@ pub const Argument = struct {
     name: []const u8,
     josi: []const u8,
     span: Span,
+    /// 仮引数宣言の`{関数}`指定。公式`preDefineFunc`は指定直後の名前を
+    /// `func_pointer`として記録し、呼出し側の実引数が関数参照かを検査する。
+    /// 同じ名前が複数回現れる場合は初出の指定だけが有効（公式`already`判定）。
+    function_pointer: bool = false,
 };
 
 pub const LoopDirection = enum { automatic, up, down };
@@ -105,6 +109,14 @@ pub const Node = struct {
     command_call: bool = false,
     /// 「もし」の条件式で、取り込んだ名前を既知命令として解析した助詞呼出し。
     imported_condition_call: bool = false,
+    /// `{関数}`仮引数へ渡す実引数として、公式`yCallFunc`が`func`トークンを
+    /// `func_pointer`へ変換した位置。`word`（関数名）とC風呼出しの両方に立ち、
+    /// 値評価ではなく関数値の生成として扱う。
+    function_pointer_argument: bool = false,
+    /// 上記のC風呼出しの呼出し先が変数だった場合。公式の`func_pointer`は
+    /// 変数名を`resolveCallTarget`で値へ解決するため、関数値の生成ではなく
+    /// 変数値の読み出しになる（`G={関数}倍算` → `G(1)`）。
+    function_pointer_value: bool = false,
     loop_direction: LoopDirection = .automatic,
     /// 関数本体内の実効取り込み文だけが持つ、取り込み先トップレベル文の
     /// 複製。公式は取り込み先トークンを取り込み文の位置へそのまま展開する
