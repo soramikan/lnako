@@ -238,7 +238,10 @@ const lines = [
   "",
 ];
 // 助詞スロット表は組み込み命令索引より大きいため、別の生成ファイルへ分ける
-// （`tools/source_structure.json`の1ファイル上限を守る）。
+// （`tools/source_structure.json`の1ファイル上限を守る）。パーサも公式
+// `yCallFunc`と同じ助詞スロット単位の引数取り出しを行うため、`semantic`層へ
+// 依存できない`frontend`層を単一の生成先にし、`semantic`層は再公開する
+// （層許可はsource_structure.json）。
 const josiLines = [
   "const std = @import(\"std\");",
   "",
@@ -266,6 +269,16 @@ const josiLines = [
   "}",
   "",
 ];
+const semanticJosiLines = [
+  "/// 助詞スロット表の単一生成先は`frontend`層。`semantic`層の既存consumerは",
+  "/// この再公開を通して同じ型・表・検索関数を使う。",
+  "const frontend_builtin_josi = @import(\"../frontend/builtin_josi.zig\");",
+  "",
+  "pub const BuiltinJosi = frontend_builtin_josi.BuiltinJosi;",
+  "pub const josi_table = frontend_builtin_josi.josi_table;",
+  "pub const findJosi = frontend_builtin_josi.findJosi;",
+  "",
+];
 // 命令名の一覧は`frontend`層が既定で使うため、`semantic`層へ依存できない
 // `frontend`層のファイルとして生成する（`tools/source_structure.json`の層許可）。
 const commandLines = [
@@ -289,7 +302,8 @@ const commandLines = [
 ];
 const outputs = [
   { path: resolve(root, "src/semantic/builtin_catalog.zig"), expected: lines.join("\n"), label: "組み込み命令索引" },
-  { path: resolve(root, "src/semantic/builtin_josi.zig"), expected: josiLines.join("\n"), label: "助詞スロット表" },
+  { path: resolve(root, "src/semantic/builtin_josi.zig"), expected: semanticJosiLines.join("\n"), label: "助詞スロット表の再公開" },
+  { path: resolve(root, "src/frontend/builtin_josi.zig"), expected: josiLines.join("\n"), label: "助詞スロット表" },
   { path: resolve(root, "src/frontend/builtin_commands.zig"), expected: commandLines.join("\n"), label: "既知命令名一覧" },
 ];
 const generate = process.argv.includes("--generate");

@@ -250,6 +250,13 @@ pub const Parser = struct {
     /// パーサの再帰深さでは捕まえられない左入れ子（`1+1+...`）と連鎖呼出しを、
     /// 後段の意味解析・loweringへ渡す前に止める。
     pub fn exceedAstDepth(self: *Parser, root: *ast.Node) std.mem.Allocator.Error!?ast.Span {
+        return self.exceedAstDepthWithLimit(root, max_ast_depth);
+    }
+
+    /// `exceedAstDepth`の上限指定版。全体の`max_ast_depth`は維持したまま、
+    /// ループ引数のように後段の意味解析が左深いASTを再帰走査する箇所だけ、
+    /// 呼出し側がより小さい上限を渡せる。
+    pub fn exceedAstDepthWithLimit(self: *Parser, root: *ast.Node, limit: usize) std.mem.Allocator.Error!?ast.Span {
         const Frame = struct { node: *ast.Node, index: usize };
         var stack: std.ArrayList(Frame) = .empty;
         defer stack.deinit(self.allocator);
@@ -262,10 +269,20 @@ pub const Parser = struct {
             }
             stack.items[stack.items.len - 1].index += 1;
             const child = top.node.children[top.index];
-            if (stack.items.len + 1 > max_ast_depth) return child.span;
+            if (stack.items.len + 1 > limit) return child.span;
             try stack.append(self.allocator, .{ .node = child, .index = 0 });
         }
         return null;
+    }
+
+    /// ループの引数として組み立てたASTを、意味解析へ渡す直前に一度だけ
+    /// `max_parse_nesting_depth`で検査する。コマンドごとに根から測り直すと
+    /// 二乗になるため、ループの語へ到達した時点で引数ごとに1回だけ走査する。
+    pub fn checkLoopArgumentDepth(self: *Parser, nodes: []const *ast.Node, token: Token) ParseFailure!void {
+        for (nodes) |node| {
+            if (try self.exceedAstDepthWithLimit(node, max_parse_nesting_depth) != null)
+                return self.fail(.nesting_too_deep, "式や命令の入れ子が深すぎます", token);
+        }
     }
 
     pub fn parseProgram(self: *Parser) ParseFailure!*ast.Node {
@@ -632,6 +649,7 @@ pub const Parser = struct {
     pub const atLoopKeyword = loops.atLoopKeyword;
     pub const atLoopKeywordAhead = loops.atLoopKeywordAhead;
     pub const atForLoopKeywordAhead = loops.atForLoopKeywordAhead;
+    pub const atLoopKeywordAfterCommand = loops.atLoopKeywordAfterCommand;
     pub const parseRepeatTimes = loops.parseRepeatTimes;
     pub const parseWhile = loops.parseWhile;
     pub const parseFor = loops.parseFor;
@@ -753,6 +771,9 @@ pub const Parser = struct {
         const start = self.peek();
         var arguments: std.ArrayList(*ast.Node) = .empty;
         var chained_calls: std.ArrayList(*ast.Node) = .empty;
+        // この文で新しいループ引数組み立て経路を通った場合だけ、ループ確定時の
+        // 深さ検査（1024）を行う。既存の式解析で作った長い回数式は従来どおり。
+        var loop_argument_path = false;
         while (!self.at(.eol) and !self.at(.eof) and !self.at(.keyword_here_end) and !self.at(.keyword_else)) {
             if (self.at(.identifier) and isImplicitCallbackJosi(self.peek().josi)) {
                 const command = self.advance();
@@ -774,6 +795,7 @@ pub const Parser = struct {
             if (self.at(.keyword_repeat_count)) {
                 const keyword = self.advance();
                 const count = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else try self.implicitIt(keyword);
+                if (loop_argument_path) try self.checkLoopArgumentDepth(&.{count}, start);
                 // 回数より前に残った実引数は公式の未解決単語と同じく構文エラー
                 // （`5を3回繰り返す`の『5を』）。連文が挿入した暗黙『それ』
                 // だけは後続命令への足場として残存を許す。
@@ -786,6 +808,7 @@ pub const Parser = struct {
             if (self.at(.keyword_repeat_while)) {
                 _ = self.advance();
                 if (arguments.items.len == 0) return self.fail(.invalid_control_statement, "『間』の前に条件式が必要です", start);
+                if (loop_argument_path) try self.checkLoopArgumentDepth(&.{arguments.items[arguments.items.len - 1]}, start);
                 // 条件式より前に残った実引数も公式と同じく未解決の単語になる
                 // （`NでAが5以下の間`の『Nで』）。
                 for (arguments.items[0 .. arguments.items.len - 1]) |arg| {
@@ -794,13 +817,18 @@ pub const Parser = struct {
                 }
                 return self.finishChained(start, &chained_calls, try self.parseWhile(start, arguments.items[arguments.items.len - 1]));
             }
-            if (self.at(.keyword_repeat)) return self.finishChained(start, &chained_calls, try self.parseFor(start, self.rangeArguments(&arguments, &chained_calls)));
+            if (self.at(.keyword_repeat)) {
+                const loop_arguments = self.rangeArguments(&arguments, &chained_calls);
+                if (loop_argument_path) try self.checkLoopArgumentDepth(loop_arguments, start);
+                return self.finishChained(start, &chained_calls, try self.parseFor(start, loop_arguments));
+            }
             if (self.at(.keyword_foreach)) {
                 const keyword = self.advance();
                 // 公式yForEachは「を」助詞の値を反復対象とし、省略時は「それ」を
                 // 使う。「で」助詞の語をループ変数として受け取る
                 // （`AをBで反復`/`NでAを反復`）。
                 const collection = popJosiArgument(&arguments, "を") orelse try self.implicitIt(keyword);
+                if (loop_argument_path) try self.checkLoopArgumentDepth(&.{collection}, start);
                 var variable: []const u8 = "";
                 if (popJosiArgument(&arguments, "で")) |name_argument| {
                     if (name_argument.kind != .word)
@@ -809,14 +837,24 @@ pub const Parser = struct {
                 }
                 const statement = try self.parseForeach(start, collection, variable);
                 // `Aを「,」で区切って反復`のような命令の連文は、公式では呼出しが
-                // 先行文として実行され結果が「それ」へ残る。残った引数を先行文と
-                // して評価するブロックへ包む。
-                if (arguments.items.len == 0) return statement;
-                try arguments.append(self.allocator, statement);
-                const sequence = try builder.makeNodeWithChildren(self, .block, start, try arguments.toOwnedSlice(self.allocator));
-                sequence.josi = "";
-                sequence.raw_josi = "";
-                return sequence;
+                // 先行文として実行され結果が「それ」へ残る。残った非マーカーの
+                // 引数を先行文として評価するブロックへ包む。連文が挿入した暗黙の
+                // 『それ』は先行呼出しの結果そのものなので独立文にしない。
+                var result = statement;
+                var preceding: std.ArrayList(*ast.Node) = .empty;
+                for (arguments.items) |arg| {
+                    if (!helpers.isImplicitItMarker(arg))
+                        try preceding.append(self.allocator, arg);
+                }
+                if (preceding.items.len > 0) {
+                    try preceding.append(self.allocator, statement);
+                    result = try builder.makeNodeWithChildren(self, .block, start, try preceding.toOwnedSlice(self.allocator));
+                    result.josi = "";
+                    result.raw_josi = "";
+                }
+                // 繰り返しの前に連文で積んだ呼出し（`「前」と表示して…反復`）を
+                // 失わないよう、確定文と同じくfinishChainedで包む。
+                return self.finishChained(start, &chained_calls, result);
             }
             if (self.at(.keyword_import)) {
                 const command = self.advance();
@@ -829,7 +867,9 @@ pub const Parser = struct {
                 return self.finishChained(start, &chained_calls, node);
             }
             if ((self.identifierValue("増") or self.identifierValue("減")) and self.peekAhead(1).kind == .keyword_repeat) {
-                return self.finishChained(start, &chained_calls, try self.parseFor(start, self.rangeArguments(&arguments, &chained_calls)));
+                const loop_arguments = self.rangeArguments(&arguments, &chained_calls);
+                if (loop_argument_path) try self.checkLoopArgumentDepth(loop_arguments, start);
+                return self.finishChained(start, &chained_calls, try self.parseFor(start, loop_arguments));
             }
 
             // 助詞付きの既知命令名は、公式`yCallFunc`と同じく命令として呼び出し、
@@ -837,7 +877,7 @@ pub const Parser = struct {
             if (try self.callChainedBuiltinCommand(&arguments)) {
                 // 直後の識別子は連鎖の結果を引数に取る命令名なので、ここで解決する。
                 if (self.at(.identifier) and !self.isChainedBuiltinCommand(self.peek())) {
-                    if (try self.resolveCommandName(start, &arguments, &chained_calls)) |statement| return statement;
+                    if (try self.resolveCommandName(start, &arguments, &chained_calls, &loop_argument_path)) |statement| return statement;
                 }
                 continue;
             }
@@ -917,7 +957,7 @@ pub const Parser = struct {
             }
 
             if (self.at(.identifier)) {
-                if (try self.resolveCommandName(start, &arguments, &chained_calls)) |statement| return statement;
+                if (try self.resolveCommandName(start, &arguments, &chained_calls, &loop_argument_path)) |statement| return statement;
                 continue;
             }
             if (self.isTerminator()) break;
@@ -1098,6 +1138,8 @@ pub const Parser = struct {
     }
     pub const isChainedBuiltinCommand = commands.isChainedBuiltinCommand;
     pub const rangeCallParts = commands.rangeCallParts;
+    pub const takeCommandArguments = commands.takeCommandArguments;
+    pub const commandTakesAnyArgument = commands.commandTakesAnyArgument;
     pub const callChainedBuiltinCommand = commands.callChainedBuiltinCommand;
     pub const makeCommandCall = commands.makeCommandCall;
     pub const parseImplicitCallbackCall = commands.parseImplicitCallbackCall;
@@ -1280,4 +1322,5 @@ pub const Parser = struct {
 test {
     _ = @import("parser_test.zig");
     _ = @import("parser_imported_commands_test.zig");
+    _ = @import("parser_loop_josi_test.zig");
 }

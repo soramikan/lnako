@@ -72,6 +72,59 @@ pub fn atForLoopKeywordAhead(self: *Parser, sequence_josi: bool) bool {
     }
 }
 
+/// 命令呼出しの直後（`start`トークン目以降）から同じ文の終わりまでを走査し、
+/// ループの語が先に現れるかを返す。公式`yCall`は助詞付きの関数呼出し結果を
+/// スタックへ積んで文の解析を続けるが、助詞なしの関数呼出しは直後に演算子が
+/// なければ文を確定する。そのため、助詞なしの既知命令が現れた時点で打ち切り、
+/// `Aの要素数を表示 3回`の`表示`のような先行文をループ引数と誤認しない。
+/// `atForLoopKeywordAhead`が未知語の命令境界を見るのに対し、こちらは入れ子の
+/// 範囲オブジェクト（`…までの範囲を繰り返す`）を貫通してループ語まで読む。
+pub fn atLoopKeywordAfterCommand(self: *Parser, start: usize) bool {
+    var offset = start;
+    var depth: usize = 0;
+    while (true) : (offset += 1) {
+        const token = self.peekAhead(offset);
+        if (depth > 0) {
+            switch (token.kind) {
+                .left_paren, .left_bracket, .left_brace => depth += 1,
+                .right_paren, .right_bracket, .right_brace => depth -= 1,
+                .eol, .eof => return false,
+                else => {},
+            }
+            continue;
+        }
+        switch (token.kind) {
+            .keyword_repeat, .keyword_foreach, .keyword_repeat_while, .keyword_repeat_count => return true,
+            .eol, .eof, .keyword_here_end, .keyword_else, .keyword_return => return false,
+            .left_paren, .left_bracket, .left_brace => depth += 1,
+            .identifier => {
+                if ((std.mem.eql(u8, token.value, "増") or std.mem.eql(u8, token.value, "減")) and
+                    self.peekAhead(offset + 1).kind == .keyword_repeat) return true;
+                // 条件助詞は文の境界なので、ループの語が後続しても越えない。
+                if (helpers.isConditionalJosi(token.josi)) return false;
+                if (self.isKnownCommandName(token.value)) {
+                    if (helpers.isSequenceJosi(token.josi) or
+                        helpers.isImplicitCallbackJosi(token.josi)) return false;
+                    // 助詞なしの既知命令は、直後に演算子がなければ文を確定する。
+                    // 添字・プロパティ参照は値として続くため対象外にする。
+                    if (token.josi.len == 0) {
+                        const next = self.peekAhead(offset + 1).kind;
+                        if (helpers.operatorInfo(next) == null and next != .left_bracket and
+                            next != .at and next != .property) return false;
+                    }
+                }
+                // 未知の識別子や助詞付きの値はループ引数として読み飛ばす。
+                continue;
+            },
+            else => {
+                if (helpers.canStartExpression(token.kind) or helpers.operatorInfo(token.kind) != null or
+                    token.kind == .comma) continue;
+                return false;
+            },
+        }
+    }
+}
+
 pub fn parseRepeatTimes(self: *Parser, start: Token, count: *ast.Node) ParseFailure!*ast.Node {
     if (self.at(.comma)) _ = self.advance();
     if (self.at(.keyword_repeat)) _ = self.advance();
