@@ -602,19 +602,30 @@ pub const Parser = struct {
         // `arguments`と候補の内容は呼出し元のarenaへ残す。エラー時は
         // 呼出し元がarenaごと破棄するため、ここでは途中結果を解放しない。
         errdefer slot_by_name.deinit(self.allocator);
+        // 公式`preDefineFunc`の`isFuncPointer`相当。`{関数}`は区切りを挟んで
+        // 直後の仮引数名へ掛かり、同じ名前の初出にだけ記録される。
+        var next_is_function_pointer = false;
         while (!self.at(.right_paren) and !self.at(.eof)) {
             if (self.at(.comma) or self.at(.pipe)) {
                 _ = self.advance();
                 continue;
             }
+            if (self.at(.function_ref)) {
+                _ = self.advance();
+                next_is_function_pointer = true;
+                continue;
+            }
             const token = try self.require(.identifier, "引数名が必要です");
-            const slot = slot_by_name.get(token.value) orelse blk: {
+            const existing = slot_by_name.get(token.value);
+            const slot = existing orelse blk: {
                 const index = arguments.items.len;
                 try slot_by_name.put(self.allocator, token.value, index);
                 try arguments.append(self.allocator, .{ .name = token.value, .josi = "", .span = token.span });
                 try candidates.append(self.allocator, .empty);
                 break :blk index;
             };
+            if (next_is_function_pointer and existing == null) arguments.items[slot].function_pointer = true;
+            next_is_function_pointer = false;
             try candidates.items[slot].append(self.allocator, token.josi);
         }
         _ = try self.require(.right_paren, "引数定義を閉じる『)』が必要です");
@@ -1321,4 +1332,5 @@ test {
     _ = @import("parser_test.zig");
     _ = @import("parser_imported_commands_test.zig");
     _ = @import("parser_loop_josi_test.zig");
+    _ = @import("func_pointer_parameter_test.zig");
 }

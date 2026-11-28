@@ -170,6 +170,12 @@ pub const Symbol = struct {
     /// 仮引数の助詞（宣言順）。公式`yCallFunc`と同じ助詞補完で、
     /// どのスロットへ引数を割り当てるかの判定に使う。
     parameter_josi: []const []const u8 = &.{},
+    /// 仮引数名（宣言順）。`{関数}`引数の型エラー文言に使う。
+    parameter_names: []const []const u8 = &.{},
+    /// 仮引数ごとの`{関数}`指定（宣言順）。真のスロットへ渡す助詞呼出しの
+    /// 実引数は、公式`yCallFunc`と同じく`func`トークンだけを関数参照として
+    /// 受理する。
+    parameter_function_pointer: []const bool = &.{},
     /// 宣言文が他モジュールのシンボルへ解決され、実質的に
     /// 作られなかった暗黙宣言。公式は単一パスで名前を確定するため
     /// 解決済みの参照からも見えない。
@@ -574,7 +580,7 @@ pub const Analyzer = struct {
     fn declareModuleFunction(self: *Analyzer, node: *ast.Node, module_index: u32) !void {
         const module_scope = self.modules.items[module_index].scope;
         const symbol_id = try self.declare(module_index, module_scope, node.name, if (node.kind == .test_definition) .test_function else .function, node.span, node.is_export, false, node.arguments.len, false);
-        try self.setParameterJosi(symbol_id, node.arguments);
+        try self.setParameterMetadata(symbol_id, node.arguments);
     }
 
     fn resolveBlock(self: *Analyzer, node: *ast.Node, module_index: u32, scope: ScopeId) !void {
@@ -623,7 +629,10 @@ pub const Analyzer = struct {
                 };
             },
             .word => try resolution.resolveReference(self, node, module_index, scope, false),
-            .function_call => try resolution.resolveReference(self, node, module_index, scope, true),
+            .function_call => if (node.function_pointer_value)
+                try resolution.resolveFunctionPointerValue(self, node, module_index, scope)
+            else
+                try resolution.resolveReference(self, node, module_index, scope, true),
             .function_pointer => try resolution.resolveFunctionPointer(self, node, module_index, scope),
             .break_statement, .continue_statement => try self.checkLoopContext(node, module_index),
             .for_statement, .foreach_statement => if (node.name.len > 0 and !std.mem.eql(u8, node.name, "それ")) {
@@ -684,7 +693,13 @@ pub const Analyzer = struct {
                 (node.kind == .switch_statement and index >= 3 and index % 2 == 1);
             if (loop_body) self.loop_depth += 1;
             if (breakable_body) self.breakable_depth += 1;
-            try self.resolveBlock(child, module_index, scope);
+            // 関数参照へ置換した実引数式は公式が評価しない。名前解決も
+            // 評価もせず、構文解析中に済む既知呼出しの個数検査だけ残す。
+            if (node.function_pointer_argument) {
+                try resolution.validateDiscardedFunctionPointerArguments(self, module_index, scope, child);
+            } else {
+                try self.resolveBlock(child, module_index, scope);
+            }
             if (loop_body) self.loop_depth -= 1;
             if (breakable_body) self.breakable_depth -= 1;
         }
@@ -923,14 +938,33 @@ pub const Analyzer = struct {
         return if (std.mem.startsWith(u8, qualified_name, "main__")) qualified_name["main__".len..] else qualified_name;
     }
 
-    /// 仮引数の助詞（宣言順）をシンボルへ記録する。公式`yCallFunc`の助詞補完で、
-    /// 助詞呼出しの引数をどのスロットへ割り当てるかの判定に使う。
-    fn setParameterJosi(self: *Analyzer, symbol_id: SymbolId, arguments: []const ast.Argument) !void {
+    /// 仮引数の助詞・名前・`{関数}`指定（宣言順）をシンボルへ記録する。
+    /// 公式`yCallFunc`の助詞補完と、参照渡しスロットの引数検査に使う。
+    fn setParameterMetadata(self: *Analyzer, symbol_id: SymbolId, arguments: []const ast.Argument) !void {
         const symbol = &self.symbols.items[symbol_id];
         if (symbol.kind != .function and symbol.kind != .test_function) return;
         const josi = try self.allocator.alloc([]const u8, arguments.len);
         for (arguments, 0..) |argument, index| josi[index] = argument.josi;
         symbol.parameter_josi = josi;
+        // `{関数}`指定が無い関数は従来どおり助詞表だけを持つ。全要素falseの
+        // 配列を確保すると、助詞呼出しのたびに参照渡し判定の追加経路へ入る。
+        // 同名関数の再定義はシンボルIDを共有するため、以前の定義の参照情報を
+        // 必ず消してから戻す（2回目の定義がマーカーなしなら参照渡しではない）。
+        var has_function_pointer = false;
+        for (arguments) |argument| has_function_pointer = has_function_pointer or argument.function_pointer;
+        if (!has_function_pointer) {
+            symbol.parameter_names = &.{};
+            symbol.parameter_function_pointer = &.{};
+            return;
+        }
+        const names = try self.allocator.alloc([]const u8, arguments.len);
+        const function_pointers = try self.allocator.alloc(bool, arguments.len);
+        for (arguments, 0..) |argument, index| {
+            names[index] = argument.name;
+            function_pointers[index] = argument.function_pointer;
+        }
+        symbol.parameter_names = names;
+        symbol.parameter_function_pointer = function_pointers;
     }
 
     pub fn lookupLexical(self: *Analyzer, scope: ScopeId, name: []const u8) ?Symbol {
@@ -1206,6 +1240,7 @@ pub fn moduleName(allocator: std.mem.Allocator, filename: []const u8) ![]u8 {
 test {
     _ = @import("analyzer_arguments_test.zig");
     _ = @import("analyzer_test.zig");
+    _ = @import("func_pointer_parameter_test.zig");
     _ = @import("declared_commands_test.zig");
     _ = @import("dynamic_commands.zig");
     _ = @import("global_command_test.zig");

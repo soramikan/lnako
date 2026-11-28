@@ -45,6 +45,13 @@ pub fn resolveReference(self: *Analyzer, node: *ast.Node, module_index: u32, sco
             try self.addDiagnostic(.invalid_array_access, node.span, self.modules.items[module_index].path, "配列アクセスで指定ミス");
             return;
         }
+        // `{関数}`仮引数を持つユーザー関数への助詞呼出しは、公式`yCallFunc`が
+        // 実引数を`func_pointer`へ変換する。子の解決より前に印を付ける。
+        if (!pkg_ctx.gate and (callable or implicit_call) and
+            (symbol.kind == .function or symbol.kind == .test_function))
+        {
+            try markFunctionPointerArguments(self, module_index, scope, node, name, symbol);
+        }
         // C風呼出しは公式同様に個数一致を要求する。助詞呼出しは不足分を
         // 変数「それ」で補完し、公式の条件を満たす2個以上の不足だけを
         // 文法エラーにする（`yCallFunc`のnullCount判定）。
@@ -194,10 +201,149 @@ pub fn resolveReference(self: *Analyzer, node: *ast.Node, module_index: u32, sco
     try self.bind(node, if (callable) .call else .reference, name, symbol.qualified_name, symbol.id);
 }
 
-/// `{関数}名` の関数参照を解決する。公式は字句解析時に funclist で直後の
-/// 名前を `func_pointer` へ変換するため、ユーザー定義関数（取り込み
-/// モジュール含む）・組み込み命令のいずれにも解決できない名前は
-/// 『関数の定義でエラー』相当の診断にする。
+/// `{関数}`仮引数を持つ関数への助詞呼出しで、実引数を関数参照として印付ける。
+/// 公式`yCallFunc`は`func`トークン（関数名の裸の単語、またはC風呼出し）だけを
+/// `func_pointer`へ変換し、それ以外は
+/// 『関数『X』の引数『F』には関数オブジェクトが必要です。』の文法エラーにする。
+/// C風呼出しは公式が型検査をしないため対象外（`{関数}名`の明示指定だけが関数値）。
+fn markFunctionPointerArguments(self: *Analyzer, module_index: u32, scope: ScopeId, node: *ast.Node, call_name: []const u8, symbol: Symbol) !void {
+    if (symbol.parameter_function_pointer.len == 0) return;
+    if (node.is_c_style_call or node.children.len == 0) return;
+    const slots = try argument_completion.parameterSlots(self.allocator, symbol.parameter_josi);
+    const planned = try argument_completion.plan(self.allocator, slots, node.children, false) orelse return;
+    for (planned.operands, 0..) |operand, slot| {
+        if (slot >= symbol.parameter_function_pointer.len or !symbol.parameter_function_pointer[slot]) continue;
+        const argument_index = switch (operand) {
+            .provided => |index| index,
+            .implicit_it => continue,
+        };
+        const argument = node.children[argument_index];
+        switch (argument.kind) {
+            // C風呼出しのノードは公式のfuncトークン相当。呼出し先が関数なら
+            // 名前から関数値を作り、変数なら公式`resolveCallTarget`と同じく
+            // 変数値を読む（`G={関数}倍算`の`G(1)`）。どちらも引数式は評価しない。
+            .function_call => {
+                switch (try classifyFunctionPointerCallTarget(self, module_index, scope, argument)) {
+                    .function => argument.function_pointer_argument = true,
+                    .value => {
+                        argument.function_pointer_argument = true;
+                        argument.function_pointer_value = true;
+                    },
+                    .unknown => argument.function_pointer_argument = true,
+                }
+            },
+            .word => {
+                if (try wordIsFunctionReference(self, module_index, scope, argument)) {
+                    argument.function_pointer_argument = true;
+                } else {
+                    try reportFunctionPointerArgument(self, module_index, argument, call_name, symbol, slot);
+                }
+            },
+            else => try reportFunctionPointerArgument(self, module_index, argument, call_name, symbol, slot),
+        }
+    }
+}
+
+/// 裸の単語が公式の`func`トークン（funclist登録名）に相当するか。
+fn wordIsFunctionReference(self: *Analyzer, module_index: u32, scope: ScopeId, argument: *ast.Node) !bool {
+    if (self.resolveSymbol(module_index, scope, argument.value, argument.span)) |symbol| {
+        return symbol.kind == .function or symbol.kind == .test_function;
+    }
+    if (self.function_builtins.get(argument.value) != null) return true;
+    const input = self.inputs[module_index];
+    if (try dynamic_commands.bindsWithFallbacks(self.allocator, input.allows_dynamic_commands, input.allows_dynamic_commands_from, input.dynamic_command_aliases, argument.value, argument.span.start) != null) return true;
+    return false;
+}
+
+fn reportFunctionPointerArgument(self: *Analyzer, module_index: u32, argument: *ast.Node, call_name: []const u8, symbol: Symbol, slot: usize) !void {
+    const displayed_call = if (std.mem.startsWith(u8, call_name, "main__")) call_name["main__".len..] else call_name;
+    const parameter = if (slot < symbol.parameter_names.len) symbol.parameter_names[slot] else "引数";
+    const message = try std.fmt.allocPrint(self.allocator, "関数『{s}』の引数『{s}』には関数オブジェクトが必要です。", .{ displayed_call, parameter });
+    try self.addDiagnostic(.invalid_function_pointer, argument.span, self.modules.items[module_index].path, message);
+}
+
+const FunctionPointerCallTarget = enum { function, value, unknown };
+
+/// `{関数}`仮引数へ渡されたC風呼出しの呼出し先が、関数名・変数・未解決の
+/// どれかを副作用なく判定する。公式`func_pointer`の`resolveCallTarget`は
+/// 関数名なら関数値、変数名なら変数値を返す。
+fn classifyFunctionPointerCallTarget(self: *Analyzer, module_index: u32, scope: ScopeId, argument: *ast.Node) !FunctionPointerCallTarget {
+    const name = argument.name;
+    if (name.len == 0) return .unknown;
+    if (self.resolveSymbol(module_index, scope, name, argument.span)) |symbol| {
+        return switch (symbol.kind) {
+            .function, .test_function => .function,
+            .variable, .constant, .parameter, .loop_variable => .value,
+        };
+    }
+    if (self.function_builtins.get(name) != null) return .function;
+    if (self.builtins.get(name) != null and analyzer_mod.builtinIsCallable(name)) return .function;
+    const input = self.inputs[module_index];
+    if (try dynamic_commands.bindsWithFallbacks(self.allocator, input.allows_dynamic_commands, input.allows_dynamic_commands_from, input.dynamic_command_aliases, name, argument.span.start) != null) return .function;
+    return .unknown;
+}
+
+/// 変数を呼出し先に持つC風呼出しを、関数参照の変数値読み出しへ解決する。
+pub fn resolveFunctionPointerValue(self: *Analyzer, node: *ast.Node, module_index: u32, scope: ScopeId) !void {
+    const name = node.name;
+    if (name.len == 0) return;
+    if (self.resolveSymbol(module_index, scope, name, node.span)) |symbol| {
+        try self.bind(node, .reference, name, symbol.qualified_name, symbol.id);
+        return;
+    }
+    const message = try std.fmt.allocPrint(self.allocator, "関数『{s}』が見当たりません。", .{name});
+    try self.addDiagnostic(.undefined_symbol, node.span, self.modules.items[module_index].path, message);
+}
+
+/// 関数参照へ置換した実引数式の中身は、公式では評価も名前解決もされない。
+/// ただし構文解析中に済むC風呼出しの引数個数検査だけは残すため、既知の
+/// 関数・組み込み命令へ解決できる呼出しの個数だけを再帰的に検査する。
+pub fn validateDiscardedFunctionPointerArguments(self: *Analyzer, module_index: u32, scope: ScopeId, node: *ast.Node) !void {
+    if (node.kind == .function_call) try validateDiscardedCallArity(self, module_index, scope, node);
+    for (node.children) |child| try validateDiscardedFunctionPointerArguments(self, module_index, scope, child);
+}
+
+fn validateDiscardedCallArity(self: *Analyzer, module_index: u32, scope: ScopeId, node: *ast.Node) !void {
+    const name = node.name;
+    if (name.len == 0) return;
+    if (self.resolveSymbol(module_index, scope, name, node.span)) |symbol| {
+        if (symbol.kind == .function or symbol.kind == .test_function) {
+            if (node.is_c_style_call and node.children.len != symbol.argument_count) {
+                const message = try std.fmt.allocPrint(self.allocator, "関数『{s}』は引数{d}個を必要としますが、{d}個が指定されました", .{ name, symbol.argument_count, node.children.len });
+                try self.addDiagnostic(.invalid_argument_count, node.span, self.modules.items[module_index].path, message);
+            }
+            return;
+        }
+    }
+    if (!node.is_c_style_call) return;
+    if (builtin_catalog.findArity(name)) |spec| {
+        if (spec.is_variable or node.children.len == spec.count) return;
+        const message = try std.fmt.allocPrint(
+            self.allocator,
+            "関数『{s}』で引数{d}個が指定されましたが、{d}個の引数を指定してください。",
+            .{ name, node.children.len, spec.count },
+        );
+        try self.addDiagnostic(.invalid_argument_count, node.span, self.modules.items[module_index].path, message);
+        return;
+    }
+    if (low_level_foundation.commandArity(name)) |spec| {
+        if (node.children.len >= spec.min and node.children.len <= spec.max) return;
+        const message = if (spec.min == spec.max)
+            try std.fmt.allocPrint(
+                self.allocator,
+                "関数『{s}』で引数{d}個が指定されましたが、{d}個の引数を指定してください。",
+                .{ name, node.children.len, spec.min },
+            )
+        else
+            try std.fmt.allocPrint(
+                self.allocator,
+                "関数『{s}』で引数{d}個が指定されましたが、{d}個以上{d}個以下の引数を指定してください。",
+                .{ name, node.children.len, spec.min, spec.max },
+            );
+        try self.addDiagnostic(.invalid_argument_count, node.span, self.modules.items[module_index].path, message);
+    }
+}
+
 /// `{関数}名` の関数参照を解決する。公式は字句解析時に funclist で直後の
 /// 名前を `func_pointer` へ変換するため、ユーザー定義関数（取り込み
 /// モジュール含む）・組み込み命令のいずれにも解決できない名前は
