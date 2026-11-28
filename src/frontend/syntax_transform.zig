@@ -17,6 +17,9 @@ pub fn apply(stream: *lexer_mod.TokenStream) Error!void {
     }
     const eof = stream.tokens[stream.tokens.len - 1];
 
+    // 公式の字句後処理`preDefineFunc`はDNCL変換より前に『永遠に繰り返す』を
+    // 『永遠の間』へ置換する(nadesiko3 #1686)。ここでも同じ順序で適用する。
+    transformEternalRepeat(stream.source.text, tokens.items);
     if (stream.mode.dncl2) try transformDncl(&tokens, allocator, true);
     if (stream.mode.dncl) try transformDncl(&tokens, allocator, false);
     try expandStringTemplates(stream, &tokens, allocator);
@@ -26,6 +29,84 @@ pub fn apply(stream: *lexer_mod.TokenStream) Error!void {
     try transformInlineIndent(&tokens, allocator);
     try tokens.append(allocator, eof);
     stream.tokens = try tokens.toOwnedSlice(allocator);
+}
+
+/// 公式`NakoLexer.preDefineFunc`の『永遠に繰り返す→永遠の間』置換を再現する。
+/// 対象は語『永遠』に助詞『に』が付き、直後の語が『繰返』のときだけ。
+/// 公式は後続語の値を『間』へ、助詞を『の』へ書き換えるため、ここでも
+/// 『永遠』側の助詞『に』はそのまま残す（`永遠の間`とは字句が異なるが
+/// 構文解析結果は同じになる）。
+///
+/// lnakoの字句解析はコメントや継続行(`_`+改行)を捨てるため、トークンの
+/// 隣接だけでは公式が拒否する`永遠に /* comment */ 繰り返す`や
+/// `永遠に _<改行>繰り返す`まで受理してしまう。元の字句間が公式の空白・
+/// 中黒・行番号指令だけのとき（＝字句を飛び越えていないとき）に限る。
+/// また公式の`yWhile`は『間』の直後に改行・『ここから』・追加の『繰返』・
+/// 行末の読点・行末コロンだけを許すため、同じ行に文が続く形は置換しない。
+/// 置換しなければ従来どおり未解決語として拒否される（`永遠の間`の既存挙動は
+/// この関数の対象外なので変更しない）。
+fn transformEternalRepeat(source: []const u8, tokens: []Token) void {
+    var index: usize = 0;
+    while (index + 1 < tokens.len) : (index += 1) {
+        const eternal = tokens[index];
+        if (!isWordToken(eternal) or !std.mem.eql(u8, eternal.value, "永遠") or
+            !std.mem.eql(u8, eternal.josi, "に")) continue;
+        const repeat = &tokens[index + 1];
+        if (!isWordToken(repeat.*) or !std.mem.eql(u8, repeat.value, "繰返")) continue;
+        if (!isEternalRepeatSeparator(source, eternal.span.end, repeat.span.start)) continue;
+        if (!isEternalRepeatHeaderEnd(tokens, index + 2)) continue;
+        repeat.kind = .keyword_repeat_while;
+        repeat.value = "間";
+        repeat.josi = "の";
+        index += 1;
+    }
+}
+
+/// 『永遠』の助詞と『繰返』の間にある字句が、公式が読み飛ばす区切りだけか。
+/// 半角/全角空白・タブ・中黒・罫線・行番号指令(`‰`)を許可し、ブロック
+/// コメント・継続行(`_`+改行)・公式が字句エラーにする文字は許可しない。
+fn isEternalRepeatSeparator(source: []const u8, start: usize, end: usize) bool {
+    if (start > end) return false;
+    var offset = start;
+    while (offset < end) {
+        const decoded = source_mod.decodeAt(source, offset) catch return false;
+        const allowed = switch (decoded.codepoint) {
+            ' ', '\t', 0x3000, 0x30FB, 0x2514, 0x2030 => true,
+            else => false,
+        };
+        if (!allowed) return false;
+        offset += decoded.len;
+    }
+    return true;
+}
+
+/// 『永遠に繰り返す』の直後が公式`yWhile`の受理する行末形か。
+/// 読点の後に、改行/ファイル末尾/『ここから』/追加の『繰返』1つ/
+/// 行末コロンだけを許す。追加の繰り返し語は公式`this.check('繰返')`と
+/// 同じく値『繰返』だけを認め、`増繰返`・`減繰返`は読み飛ばさない。
+/// その直後の読点も公式と同じく最大1個に限る。
+fn isEternalRepeatHeaderEnd(tokens: []const Token, start: usize) bool {
+    var index = start;
+    while (index < tokens.len and tokens[index].kind == .comma) : (index += 1) {}
+    if (index < tokens.len and tokens[index].kind == .keyword_repeat and
+        std.mem.eql(u8, tokens[index].value, "繰返"))
+    {
+        index += 1;
+        if (index < tokens.len and tokens[index].kind == .comma) index += 1;
+    }
+    if (index < tokens.len and tokens[index].kind == .keyword_here_from) {
+        index += 1;
+        while (index < tokens.len and tokens[index].kind == .comma) : (index += 1) {}
+    }
+    return isEternalRepeatLineEnd(tokens, index);
+}
+
+/// `index`が行末（改行・ファイル末尾）か、行末コロンか。
+fn isEternalRepeatLineEnd(tokens: []const Token, index: usize) bool {
+    if (index >= tokens.len) return true;
+    if (tokens[index].kind == .eol) return true;
+    if (tokens[index].kind != .colon) return false;
+    return index + 1 >= tokens.len or tokens[index + 1].kind == .eol;
 }
 
 fn expandStringTemplates(stream: *lexer_mod.TokenStream, tokens: *std.ArrayList(Token), allocator: std.mem.Allocator) Error!void {
@@ -1088,4 +1169,8 @@ test "コレクション内の改行を取り除き要素の字下げを開き�
         try std.testing.expectEqual(@as(usize, 0), token.indent);
     }
     try std.testing.expectEqual(@as(usize, 3), number_indents);
+}
+
+test {
+    _ = @import("syntax_transform_forever_test.zig");
 }
