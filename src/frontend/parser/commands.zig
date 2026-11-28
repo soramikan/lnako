@@ -213,9 +213,16 @@ fn isUserFunctionName(self: *Parser, value: []const u8) bool {
 }
 
 /// 公式の`func token`として解決できる名前かどうか。公式は組み込み命令に
-/// 加えて、ソース内で定義された関数も`func token`にする。
+/// 加えて、ソース内で定義された関数と取り込み先の公開関数も`func token`に
+/// する（取り込み後の結合トークン列を`preDefineFunc`が走査するため）。
 pub fn isKnownCommandName(self: *Parser, value: []const u8) bool {
-    return self.isBuiltinCommandName(value) or isUserFunctionName(self, value);
+    return self.isBuiltinCommandName(value) or isUserFunctionName(self, value) or
+        isImportedFunctionName(self, value);
+}
+
+fn isImportedFunctionName(self: *Parser, value: []const u8) bool {
+    for (self.imported_commands) |name| if (std.mem.eql(u8, name, value)) return true;
+    return false;
 }
 
 /// 助詞付きでも命令として解決する文法上の命令名。これらは

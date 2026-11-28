@@ -14,6 +14,7 @@ const graph_js = @import("module_graph_js.zig");
 const graph_paths = @import("module_graph_paths.zig");
 const graph_expansion = @import("module_graph_expansion.zig");
 const graph_naming = @import("module_graph_naming.zig");
+const graph_imports = @import("module_graph_imports.zig");
 
 // 分割先の実装を同じ名前で参照できるようにする（呼出し側の意味は変えない）。
 const JavaScriptScan = graph_js.JavaScriptScan;
@@ -301,10 +302,15 @@ pub const LoadedModule = struct {
     source: []u8,
     parsed: ?parser.ParseResult,
     imports: []Import = &.{},
+    /// 取り込み先の公開関数名（無修飾名と`{namespace}__{name}`）。
+    /// 取り込み元の再パースで既知命令名として使う。
+    imported_commands: []const []const u8 = &.{},
     /// 拡張子・CLIで強制される構文モード（取り込み継承とは別系統）
     forced_mode: token_mod.Mode = .{},
     /// 直近のパースに使った取り込み継承モード（再パース要否の判定用）
     parse_initial: token_mod.Mode = .{},
+    /// 取り込み名の判明前に行った暫定解析。モード伝搬後に厳密に再パースする。
+    provisional_parse: bool = false,
     /// include guardへ登録された展開順位。公式のreplaceRequireStatementsは
     /// 展開中のモジュールをguardへ入れるため、取り込み先のコピー内では
     /// 自分以下の順位を持つモジュールへの取り込み文が除去される。
@@ -761,6 +767,10 @@ pub fn load(backing_allocator: std.mem.Allocator, entry_path: []const u8, provid
         const root = parsed.root orelse continue;
         if (rangeFunctionExported(root) orelse false) break true;
     } else false;
+    // 取り込み先の公開関数は、全モジュールの読み込み後でないと分からない。
+    // モード伝搬の再パースより前に既知名を確定し、取り込み元の条件
+    // `AがBならば`を関数呼出し`B(A)`として解決できるようにする。
+    try graph_imports.populate(&loader);
     try loader.propagateModes(entry);
     try variants.buildCopyVariants(&loader);
     try variants.attachInlineExpansions(&loader, entry);
@@ -1046,9 +1056,11 @@ pub const Loader = struct {
             return err;
         };
         module.parse_initial = initial orelse .{};
-        if (module.parsed.?.root) |root| {
+        if (module.parsed.?.root == null)
+            try graph_imports.retryProvisionalParse(self, module, source, path, forced_mode, initial);
+        {
             var import_nodes: std.ArrayList(*ast.Node) = .empty;
-            try collectImports(root, &import_nodes, self.allocator);
+            if (module.parsed.?.root) |root| try collectImports(root, &import_nodes, self.allocator);
             var imports: std.ArrayList(Import) = .empty;
             // 先行する取り込み先の終端モードの暫定累積（実効辺未確定のため近似値）
             var cumulative: token_mod.Mode = .{};
@@ -1193,6 +1205,7 @@ pub const Loader = struct {
                 .initial = initial,
                 .builtin_commands = &builtin_catalog.function_names,
                 .has_exported_range_function = self.has_exported_range_function,
+                .imported_commands = module.imported_commands,
             }) catch |err| {
                 try self.importDiagnostic(null, module.path, "取り込み先を字句解析できません");
                 return err;
@@ -1200,6 +1213,7 @@ pub const Loader = struct {
             module.parsed.?.deinit();
             module.parsed = reparsed;
             module.parse_initial = initial;
+            module.provisional_parse = false;
             try self.refreshImportSpans(module);
         }
 
@@ -1226,19 +1240,25 @@ pub const Loader = struct {
         }
         // 取り込み先の公開関数は読み込み後に判明する。宣言位置に依存せず
         // 解決されるため、取り込み文のない側のモジュールにも適用する。
-        if (tail_modes.items.len > 0 or (self.has_exported_range_function and !initial_changed)) {
+        // 名前を含む文脈だけを対象にし、無関係なモジュールの再パースは避ける。
+        const needs_imported_commands = graph_imports.referencesAny(module.parsed.?.stream.tokens, module.imported_commands);
+        if (tail_modes.items.len > 0 or needs_imported_commands or module.provisional_parse or
+            (self.has_exported_range_function and !initial_changed))
+        {
             const reparsed = parser.parseWithMode(self.backing_allocator, module.source, module.path, .{
                 .forced = module.forced_mode,
                 .initial = initial,
                 .tail_modes = tail_modes.items,
                 .builtin_commands = &builtin_catalog.function_names,
                 .has_exported_range_function = self.has_exported_range_function,
+                .imported_commands = module.imported_commands,
             }) catch |err| {
                 try self.importDiagnostic(null, module.path, "取り込み先を字句解析できません");
                 return err;
             };
             module.parsed.?.deinit();
             module.parsed = reparsed;
+            module.provisional_parse = false;
             try self.refreshImportSpans(module);
         }
     }
@@ -1375,4 +1395,5 @@ fn containmentTarget(self: *Loader, lexical: []const u8) ![]const u8 {
 
 test {
     _ = @import("module_graph_test.zig");
+    _ = @import("module_graph_imported_commands_test.zig");
 }

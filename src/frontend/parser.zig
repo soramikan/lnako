@@ -60,6 +60,13 @@ pub const ParseOptions = struct {
     builtin_commands: []const []const u8 = &builtin_commands.function_names,
     /// 取り込みを含むモジュールグラフで公開された同名関数がある。
     has_exported_range_function: bool = false,
+    /// 取り込み先の公開関数名。公式`preDefineFunc`が取り込み後の結合
+    /// トークン列から`func`として登録する名前に相当する。
+    imported_commands: []const []const u8 = &.{},
+    /// 取り込み先の読み込み前に行う一度だけの暫定解析。未知の非C風命令形を
+    /// `ならば`直後で暫定`if`へ昇格し、取り込み文とモード記録を失わない。
+    /// 最終ASTには使わず、取り込み名が判明した後の厳密な再パースで置換する。
+    provisional_implicit_if: bool = false,
 };
 
 /// 式・命令の再帰下降の入れ子の上限。公式も極端に深い入れ子を文法エラー
@@ -132,6 +139,8 @@ pub fn parseWithMode(backing_allocator: std.mem.Allocator, source: []const u8, f
         .tail_modes = options.tail_modes,
         .builtin_commands = options.builtin_commands,
         .has_exported_range_function = options.has_exported_range_function,
+        .imported_commands = options.imported_commands,
+        .provisional_implicit_if = options.provisional_implicit_if,
         .user_functions = try helpers.collectUserFunctionNames(allocator, stream.tokens),
     };
     var root = parser.parseProgram() catch |err| switch (err) {
@@ -195,6 +204,10 @@ pub const Parser = struct {
     /// 公式はユーザー定義関数も`func token`にするため、助詞付きの単独語を
     /// 命令呼出しとして解決できるようにする。
     user_functions: []const []const u8 = &.{},
+    /// 取り込み先の公開関数名（`ParseOptions.imported_commands`）。
+    imported_commands: []const []const u8 = &.{},
+    /// 取り込み前の暫定解析か（`ParseOptions.provisional_implicit_if`）。
+    provisional_implicit_if: bool = false,
     has_exported_range_function: bool = false,
     range_parameter_visible: bool = false,
     tail_cursor: usize = 0,
@@ -322,7 +335,9 @@ pub const Parser = struct {
                 // 既知名の確認は行わない。
                 if (statement.kind == .function_call and isConditionalJosi(statement.josi) and
                     (statement.is_c_style_call or
-                        ((statement.command_call or statement.children.len == 0) and self.isKnownCommandName(statement.name))))
+                        ((statement.command_call or statement.children.len == 0) and
+                            (self.isKnownCommandName(statement.name) or
+                                (self.provisional_implicit_if and statement.command_call)))))
                 {
                     break :blk self.parseIfThen(token, try self.finishCondition(statement));
                 }
@@ -333,7 +348,9 @@ pub const Parser = struct {
                     const last = statement.children[statement.children.len - 1];
                     if (last.kind == .function_call and isConditionalJosi(last.josi) and
                         (last.is_c_style_call or
-                            ((last.command_call or last.children.len == 0) and self.isKnownCommandName(last.name))))
+                            ((last.command_call or last.children.len == 0) and
+                                (self.isKnownCommandName(last.name) or
+                                    (self.provisional_implicit_if and last.command_call)))))
                     {
                         const if_node = try self.parseIfThen(token, try self.finishCondition(last));
                         const children = try self.allocator.alloc(*ast.Node, statement.children.len);
@@ -1231,4 +1248,5 @@ pub const Parser = struct {
 };
 test {
     _ = @import("parser_test.zig");
+    _ = @import("parser_imported_commands_test.zig");
 }

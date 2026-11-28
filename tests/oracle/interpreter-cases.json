@@ -507,6 +507,46 @@
     "source": "Fならば\n「x」と表示\nここまで\n●Fとは\nはいで戻る\nここまで\n"
   },
   {
+    "id": "imported-predicate-condition-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./lib.nako3」を取り込む\nA=3\nもしAが判定ならば「T」と表示。違えば「F」と表示\n"
+  },
+  {
+    "id": "imported-predicate-negated-true-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./lib.nako3」を取り込む\nA=3\nもしAが判定でなければ「T」と表示。違えば「F」と表示\n"
+  },
+  {
+    "id": "imported-predicate-grouped-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./lib.nako3」を取り込む\nA=3\nもし(Aが判定)ならば「T」と表示。違えば「F」と表示\n"
+  },
+  {
+    "id": "imported-predicate-namespace-issue300",
+    "files": {"ライブラリ.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./ライブラリ.nako3」を取り込む\nA=3\nもしAがライブラリ__判定ならば「T」と表示。違えば「F」と表示\n"
+  },
+  {
+    "id": "imported-predicate-implicit-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./lib.nako3」を取り込む\nA=3\nAが判定ならば「T」と表示。違えば「F」と表示\n"
+  },
+  {
+    "id": "imported-predicate-implicit-before-import-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "A=3\nAが判定ならば「T」と表示。違えば「F」と表示\n!「./lib.nako3」を取り込む\n"
+  },
+  {
+    "id": "imported-predicate-dncl-mode-after-implicit-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  T=[1,3]\n  (T[1]=1)で戻る\nここまで\n"},
+    "source": "!DNCLモード\nA=3\nAが判定ならば「T」と表示。違えば「F」と表示\n!「./lib.nako3」を取り込む\n"
+  },
+  {
+    "id": "imported-predicate-failed-importee-def-issue300",
+    "files": {"lib.nako3": "!「./sub.nako3」を取り込む\n●(Xが|Xを)外判定とは\n  (X=3)で戻る\nここまで\nA=3\nAが内判定ならば「L-T」と表示。違えば「L-F」と表示\n", "sub.nako3": "●(Xが|Xを)内判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./lib.nako3」を取り込む\nA=3\nもしAが外判定ならば「M-T」と表示。違えば「M-F」と表示\n"
+  },
+  {
     "id": "block-end-dots",
     "source": "3回繰り返す\n「😀」と表示。\n「😂」と表示。。。\n「完了」を表示。\n"
   },
