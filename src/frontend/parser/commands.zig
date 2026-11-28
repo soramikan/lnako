@@ -221,8 +221,23 @@ pub fn isKnownCommandName(self: *Parser, value: []const u8) bool {
 }
 
 fn isImportedFunctionName(self: *Parser, value: []const u8) bool {
-    for (self.imported_commands) |name| if (std.mem.eql(u8, name, value)) return true;
+    for (self.imported_commands) |name| {
+        if (std.mem.eql(u8, name, value)) return !isShadowedImport(self, value);
+    }
     return false;
+}
+
+fn isShadowedImport(self: *Parser, value: []const u8) bool {
+    var scope = self.command_scope;
+    while (scope) |current| : (scope = current.parent) {
+        if (current.names.contains(value)) return true;
+    }
+    return false;
+}
+
+pub fn isOnlyImportedFunctionName(self: *Parser, value: []const u8) bool {
+    return isImportedFunctionName(self, value) and
+        !self.isBuiltinCommandName(value) and !isUserFunctionName(self, value);
 }
 
 /// 助詞付きでも命令として解決する文法上の命令名。これらは
@@ -411,6 +426,10 @@ pub fn parseImplicitCallbackCall(self: *Parser, command: Token, arguments: []con
     const saved_range_parameter = self.range_parameter_visible;
     self.range_parameter_visible = saved_range_parameter or helpers.hasRangeParameter(callback_arguments);
     defer self.range_parameter_visible = saved_range_parameter;
+    const saved_command_scope = self.command_scope;
+    const command_scope = self.functionCommandScope(command, true);
+    self.command_scope = &command_scope;
+    defer self.command_scope = saved_command_scope;
     if (self.at(.eol)) self.skipEols();
     const body = try self.parseBlock(.{ .end = true });
     try self.requireEnd("『には』コールバック");

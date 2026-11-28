@@ -43,6 +43,16 @@ pub const TailMode = struct { position: usize, mode: token_mod.Mode };
 /// 取り込み後に効くtailモードとの区別が必要になる。
 pub const ImportMode = struct { position: usize, mode: token_mod.Mode, own_mode: token_mod.Mode };
 
+pub const CommandShadowNames = std.StringHashMapUnmanaged(void);
+pub const CommandShadows = struct {
+    root: CommandShadowNames = .empty,
+    functions: std.AutoHashMapUnmanaged(usize, CommandShadowNames) = .empty,
+};
+pub const CommandScope = struct {
+    names: CommandShadowNames,
+    parent: ?*const CommandScope = null,
+};
+
 pub const ParseOptions = struct {
     /// 拡張子やコマンドラインで強制される構文モード（字句変換とパーサ双方に効く）
     forced: token_mod.Mode = .{},
@@ -63,6 +73,7 @@ pub const ParseOptions = struct {
     /// 取り込み先の公開関数名。公式`preDefineFunc`が取り込み後の結合
     /// トークン列から`func`として登録する名前に相当する。
     imported_commands: []const []const u8 = &.{},
+    command_shadows: CommandShadows = .{},
     /// 取り込み先の読み込み前に行う一度だけの暫定解析。未知の非C風命令形を
     /// `ならば`直後で暫定`if`へ昇格し、取り込み文とモード記録を失わない。
     /// 最終ASTには使わず、取り込み名が判明した後の厳密な再パースで置換する。
@@ -126,6 +137,7 @@ pub fn parseWithMode(backing_allocator: std.mem.Allocator, source: []const u8, f
 
     const allocator = stream.arena.allocator();
     const owned_filename = try allocator.dupe(u8, filename);
+    const command_scope = CommandScope{ .names = options.command_shadows.root };
     var parser = Parser{
         .allocator = allocator,
         .tokens = stream.tokens,
@@ -140,6 +152,8 @@ pub fn parseWithMode(backing_allocator: std.mem.Allocator, source: []const u8, f
         .builtin_commands = options.builtin_commands,
         .has_exported_range_function = options.has_exported_range_function,
         .imported_commands = options.imported_commands,
+        .command_shadows = options.command_shadows,
+        .command_scope = &command_scope,
         .provisional_implicit_if = options.provisional_implicit_if,
         .user_functions = try helpers.collectUserFunctionNames(allocator, stream.tokens),
     };
@@ -206,6 +220,8 @@ pub const Parser = struct {
     user_functions: []const []const u8 = &.{},
     /// 取り込み先の公開関数名（`ParseOptions.imported_commands`）。
     imported_commands: []const []const u8 = &.{},
+    command_shadows: CommandShadows = .{},
+    command_scope: ?*const CommandScope = null,
     /// 取り込み前の暫定解析か（`ParseOptions.provisional_implicit_if`）。
     provisional_implicit_if: bool = false,
     has_exported_range_function: bool = false,
@@ -529,6 +545,10 @@ pub const Parser = struct {
         const saved_range_parameter = self.range_parameter_visible;
         self.range_parameter_visible = helpers.hasRangeParameter(arguments);
         defer self.range_parameter_visible = saved_range_parameter;
+        const saved_command_scope = self.command_scope;
+        const command_scope = self.functionCommandScope(start, false);
+        self.command_scope = &command_scope;
+        defer self.command_scope = saved_command_scope;
 
         const body = if (self.at(.eol) or self.at(.keyword_here_from)) blk: {
             if (self.at(.keyword_here_from)) _ = self.advance();
@@ -1069,6 +1089,13 @@ pub const Parser = struct {
     pub const resolveCommandName = commands.resolveCommandName;
     pub const isBuiltinCommandName = commands.isBuiltinCommandName;
     pub const isKnownCommandName = commands.isKnownCommandName;
+
+    pub fn functionCommandScope(self: *Parser, start: Token, captures: bool) CommandScope {
+        return .{
+            .names = self.command_shadows.functions.get(start.span.source_start) orelse .empty,
+            .parent = if (captures) self.command_scope else null,
+        };
+    }
     pub const isChainedBuiltinCommand = commands.isChainedBuiltinCommand;
     pub const rangeCallParts = commands.rangeCallParts;
     pub const callChainedBuiltinCommand = commands.callChainedBuiltinCommand;
@@ -1167,6 +1194,10 @@ pub const Parser = struct {
         const saved_range_parameter = self.range_parameter_visible;
         self.range_parameter_visible = saved_range_parameter or helpers.hasRangeParameter(arguments);
         defer self.range_parameter_visible = saved_range_parameter;
+        const saved_command_scope = self.command_scope;
+        const command_scope = self.functionCommandScope(start, true);
+        self.command_scope = &command_scope;
+        defer self.command_scope = saved_command_scope;
         if (self.at(.eol)) self.skipEols();
         const body = try self.parseBlock(.{ .end = true });
         try self.requireEnd("無名関数");

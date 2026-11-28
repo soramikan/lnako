@@ -4,6 +4,7 @@ const token_mod = @import("../token.zig");
 const parser_mod = @import("../parser.zig");
 const builder = @import("builder.zig");
 const expressions = @import("expressions.zig");
+const commands = @import("commands.zig");
 const helpers = @import("helpers.zig");
 
 const Parser = parser_mod.Parser;
@@ -80,6 +81,8 @@ pub fn parseIf(self: *Parser) ParseFailure!*ast.Node {
 /// 公式`yIfThen`相当。条件式を受けて真節・偽節を解析する。公式は「もし」を
 /// 伴わない条件文（`Aが5と等しいならば`）も同じ`yIfThen`へ入る。
 pub fn parseIfThen(self: *Parser, start: Token, condition: *ast.Node) ParseFailure!*ast.Node {
+    if (self.imported_commands.len > 0) try markImportedConditionCalls(self, condition);
+
     var multiline = false;
     var true_block: *ast.Node = undefined;
     if (self.at(.eol)) {
@@ -120,6 +123,18 @@ pub fn parseIfThen(self: *Parser, start: Token, condition: *ast.Node) ParseFailu
     result.josi = "";
     result.raw_josi = "";
     return result;
+}
+
+fn markImportedConditionCalls(self: *Parser, condition: *ast.Node) ParseFailure!void {
+    var pending: std.ArrayList(*ast.Node) = .empty;
+    defer pending.deinit(self.allocator);
+    try pending.append(self.allocator, condition);
+    while (pending.pop()) |node| {
+        if (node.kind == .anonymous_function) continue;
+        if (node.command_call and commands.isOnlyImportedFunctionName(self, node.name))
+            node.imported_condition_call = true;
+        try pending.appendSlice(self.allocator, node.children);
+    }
 }
 
 pub fn parseSwitch(self: *Parser, start: Token, condition: *ast.Node) ParseFailure!*ast.Node {

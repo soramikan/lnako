@@ -165,6 +165,96 @@ test "明示的な変数宣言が同名の取り込み関数を隠す既存の�
     }
 }
 
+test "条件の公開述語は同名の仮引数より優先する" {
+    const forms = [_][]const u8{
+        "もしAが判定ならば",
+        "もし(Aが判定)ならば",
+        "もし(Aが判定)かつ真ならば",
+        "Aが判定ならば",
+        "もしAが判定でなければ",
+    };
+    for (forms) |form| {
+        const source = try std.fmt.allocPrint(std.testing.allocator, "!「./lib.nako3」を取り込む\n●比較(判定)\n  A=3\n  {s}「T」と表示。違えば「F」と表示\nここまで\n比較(4)\n", .{form});
+        defer std.testing.allocator.free(source);
+        var graph = try loadMain(source, predicate);
+        defer graph.deinit();
+        try std.testing.expect(graph.succeeded());
+        var program = try graph.analyze(std.testing.allocator);
+        defer program.deinit();
+        try std.testing.expect(program.succeeded());
+        try expectCallBinding(program, "判定");
+    }
+}
+
+const import_predicate = "!「./lib.nako3」を取り込む\n";
+const top_level_condition = "A=3\nもしAが判定ならば「T」と表示。違えば「F」と表示\n";
+const local_condition = "  A=4\n  もしAが判定ならば「T」と表示。違えば「F」と表示\n";
+
+test "関数内に展開した変数はトップレベルの公開述語を隠さない" {
+    const local_import = "●試験とは\n  !「./vars.nako3」を取り込む\n" ++ local_condition ++ "ここまで\n";
+    const global_import = "!「./vars.nako3」を取り込む\n";
+    const cases = [_]struct { imports: []const u8, vars: []const u8, expect_call: bool }{
+        .{ .imports = local_import, .vars = "変数 判定=4\n", .expect_call = true },
+        .{ .imports = local_import, .vars = "!「./nested.nako3」を取り込む\n", .expect_call = true },
+        // 同じファイルの複数の取り込みでは最後の辺に内容が展開される。
+        .{ .imports = global_import ++ local_import, .vars = "変数 判定=4\n", .expect_call = true },
+        .{ .imports = local_import ++ global_import, .vars = "変数 判定=4\n", .expect_call = false },
+    };
+    for (cases) |case| {
+        const source = try std.mem.concat(std.testing.allocator, u8, &.{ import_predicate, top_level_condition, case.imports });
+        defer std.testing.allocator.free(source);
+        var memory = MemoryProvider{ .files = &.{
+            .{ .suffix = "main.nako3", .source = source },
+            .{ .suffix = "lib.nako3", .source = predicate },
+            .{ .suffix = "vars.nako3", .source = case.vars },
+            .{ .suffix = "nested.nako3", .source = "変数 判定=4\n" },
+        } };
+        var graph = try load(std.testing.allocator, "main.nako3", memory.sourceProvider(), .{});
+        defer graph.deinit();
+        try std.testing.expect(graph.succeeded());
+        const condition = findConditionInModule(graph.modules[0]) orelse return error.MissingCondition;
+        try std.testing.expectEqual(if (case.expect_call) ast.Kind.function_call else .binary_operator, condition.kind);
+        var program = try graph.analyze(std.testing.allocator);
+        defer program.deinit();
+        try std.testing.expect(program.succeeded());
+        if (case.expect_call) {
+            try expectCallBinding(program, "判定");
+            try expectLocalConditionBinding(program);
+        }
+    }
+}
+
+test "名前付き関数と無名関数の変数宣言はその関数内でだけ公開述語を隠す" {
+    const sources = [_][]const u8{
+        import_predicate ++ top_level_condition ++ "●試験とは\n  変数 判定=4\n" ++ local_condition ++ "ここまで\n",
+        import_predicate ++ top_level_condition ++ "F=関数()\n  変数 判定=4\n" ++ local_condition ++ "ここまで\n",
+        import_predicate ++ top_level_condition ++ "●試験とは\n  変数 判定=4\n  F=関数()\n    A=3\n    もし(Aが判定)ならば「T」と表示。違えば「F」と表示\n  ここまで\nここまで\n",
+    };
+    for (sources) |source| {
+        var graph = try loadMain(source, predicate);
+        defer graph.deinit();
+        try std.testing.expect(graph.succeeded());
+        const condition = findConditionInModule(graph.modules[0]) orelse return error.MissingCondition;
+        try std.testing.expectEqual(ast.Kind.function_call, condition.kind);
+        var program = try graph.analyze(std.testing.allocator);
+        defer program.deinit();
+        try std.testing.expect(program.succeeded());
+        try expectCallBinding(program, "判定");
+        try expectLocalConditionBinding(program);
+    }
+}
+
+fn expectLocalConditionBinding(program: analyzer.Program) !void {
+    for (program.bindings) |binding| {
+        if (binding.node.kind != .word or binding.kind != .reference or !std.mem.eql(u8, binding.name, "判定")) continue;
+        const symbol = program.symbols[binding.symbol orelse return error.MissingSymbol];
+        try std.testing.expectEqual(analyzer.SymbolKind.variable, symbol.kind);
+        try std.testing.expect(program.scopes[symbol.scope].kind != .module);
+        return;
+    }
+    return error.MissingLocalConditionBinding;
+}
+
 fn findConditionInModule(module: *module_graph.LoadedModule) ?*ast.Node {
     const parsed = module.parsed orelse return null;
     const root = parsed.root orelse return null;
@@ -185,6 +275,7 @@ fn findConditionInModule(module: *module_graph.LoadedModule) ?*ast.Node {
 fn expectCallBinding(program: analyzer.Program, name: []const u8) !void {
     for (program.bindings) |binding| {
         if (binding.kind != .call or !std.mem.eql(u8, binding.name, name)) continue;
+        try std.testing.expectEqual(analyzer.SymbolKind.function, program.symbols[binding.symbol orelse return error.MissingSymbol].kind);
         try std.testing.expect(std.mem.endsWith(u8, binding.resolved_name, "__判定"));
         return;
     }

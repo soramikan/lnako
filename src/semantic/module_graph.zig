@@ -305,6 +305,7 @@ pub const LoadedModule = struct {
     /// 取り込み先の公開関数名（無修飾名と`{namespace}__{name}`）。
     /// 取り込み元の再パースで既知命令名として使う。
     imported_commands: []const []const u8 = &.{},
+    command_shadows: parser.CommandShadows = .{},
     /// 拡張子・CLIで強制される構文モード（取り込み継承とは別系統）
     forced_mode: token_mod.Mode = .{},
     /// 直近のパースに使った取り込み継承モード（再パース要否の判定用）
@@ -770,7 +771,7 @@ pub fn load(backing_allocator: std.mem.Allocator, entry_path: []const u8, provid
     // 取り込み先の公開関数は、全モジュールの読み込み後でないと分からない。
     // モード伝搬の再パースより前に既知名を確定し、取り込み元の条件
     // `AがBならば`を関数呼出し`B(A)`として解決できるようにする。
-    try graph_imports.populate(&loader);
+    try graph_imports.populate(&loader, entry);
     try loader.propagateModes(entry);
     try variants.buildCopyVariants(&loader);
     try variants.attachInlineExpansions(&loader, entry);
@@ -1206,6 +1207,7 @@ pub const Loader = struct {
                 .builtin_commands = &builtin_catalog.function_names,
                 .has_exported_range_function = self.has_exported_range_function,
                 .imported_commands = module.imported_commands,
+                .command_shadows = module.command_shadows,
             }) catch |err| {
                 try self.importDiagnostic(null, module.path, "取り込み先を字句解析できません");
                 return err;
@@ -1252,6 +1254,7 @@ pub const Loader = struct {
                 .builtin_commands = &builtin_catalog.function_names,
                 .has_exported_range_function = self.has_exported_range_function,
                 .imported_commands = module.imported_commands,
+                .command_shadows = module.command_shadows,
             }) catch |err| {
                 try self.importDiagnostic(null, module.path, "取り込み先を字句解析できません");
                 return err;

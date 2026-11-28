@@ -512,6 +512,11 @@
     "source": "!「./lib.nako3」を取り込む\nA=3\nもしAが判定ならば「T」と表示。違えば「F」と表示\n"
   },
   {
+    "id": "imported-predicate-same-name-parameter-issue300",
+    "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
+    "source": "!「./lib.nako3」を取り込む\n●比較(判定)\n  A=3\n  もしAが判定ならば「T」と表示。違えば「F」と表示\n  A=4\n  もし(Aが判定)かつ真ならば「T」と表示。違えば「F」と表示\nここまで\n比較(4)\n"
+  },
+  {
     "id": "imported-predicate-negated-true-issue300",
     "files": {"lib.nako3": "●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"},
     "source": "!「./lib.nako3」を取り込む\nA=3\nもしAが判定でなければ「T」と表示。違えば「F」と表示\n"
