@@ -12,6 +12,7 @@ const ast = @import("../frontend/ast.zig");
 const parser = @import("../frontend/parser.zig");
 const token_mod = @import("../frontend/token.zig");
 const module_graph = @import("module_graph.zig");
+const effectiveImportTarget = @import("module_graph_expansion.zig").effectiveImportTarget;
 const builtin_catalog = @import("builtin_catalog.zig");
 
 const Loader = module_graph.Loader;
@@ -23,8 +24,11 @@ const Definition = struct { kind: DefinitionKind, is_export: bool };
 const ModuleSymbols = struct {
     order: []const []const u8 = &.{},
     definitions: []const Definition = &.{},
+    top_level_imports: []const u32 = &.{},
 };
 const NamespaceTarget = struct { target: u32, ambiguous: bool = false };
+const SymbolFrame = struct { node: *const ast.Node, function_start: ?usize = null };
+const FunctionSite = struct { module: u32, start: usize };
 
 /// 一次解析が「もし」省略形の未知述語で失敗したとき、取り込み文と
 /// `recordImportMode`を失わないための暫定解析を一度だけ行う。
@@ -58,13 +62,16 @@ pub fn retryProvisionalParse(
 
 /// 各モジュールへ、可視な取り込み先公開関数名を設定する。
 /// ASTはモジュールごとに一度だけ反復走査し、再パースのたびに走査しない。
-pub fn populate(loader: *Loader) !void {
+pub fn populate(loader: *Loader, entry: u32) !void {
     const allocator = loader.allocator;
     const modules = loader.modules.items;
     const symbols = try allocator.alloc(ModuleSymbols, modules.len);
+    const function_imports = try allocator.alloc(?FunctionSite, modules.len);
+    @memset(function_imports, null);
     for (modules, 0..) |module, index| {
-        symbols[index] = try collectModuleSymbols(allocator, module);
+        symbols[index] = try collectModuleSymbols(allocator, module, function_imports);
     }
+    try followFunctionImports(allocator, modules, symbols, entry, function_imports);
 
     var bare_functions: std.ArrayList([]const u8) = .empty;
     var bare_function_seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -102,7 +109,10 @@ pub fn populate(loader: *Loader) !void {
                         try addQualified(allocator, &qualified, &qualified_seen, module.name, name);
                     }
                 },
-                .variable => try bare_variables.put(allocator, name, {}),
+                .variable => {
+                    if (function_imports[index] == null or index == entry)
+                        try bare_variables.put(allocator, name, {});
+                },
             }
         }
     }
@@ -129,7 +139,7 @@ pub fn populate(loader: *Loader) !void {
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         for (bare_functions.items) |name| {
             if (bare_variables.contains(name)) continue;
-            if (hasFinalVariable(symbols[index], name)) continue;
+            if ((function_imports[index] == null or index == entry) and hasFinalVariable(symbols[index], name)) continue;
             try addUnique(allocator, &names, &seen, name);
         }
         for (qualified.items) |name| try addUnique(allocator, &names, &seen, name);
@@ -148,35 +158,100 @@ pub fn referencesAny(tokens: []const Token, names: []const []const u8) bool {
     return false;
 }
 
-fn collectModuleSymbols(allocator: std.mem.Allocator, module: *LoadedModule) !ModuleSymbols {
+fn collectModuleSymbols(allocator: std.mem.Allocator, module: *LoadedModule, function_imports: []?FunctionSite) !ModuleSymbols {
     const parsed = module.parsed orelse return .{};
     const root = parsed.root orelse return .{};
     var order: std.ArrayList([]const u8) = .empty;
     var definitions: std.ArrayList(Definition) = .empty;
     var index_by_name: std.StringHashMapUnmanaged(usize) = .empty;
-    var stack: std.ArrayList(*const ast.Node) = .empty;
-    try stack.append(allocator, root);
-    while (stack.pop()) |node| {
+    var top_level_imports: std.ArrayList(u32) = .empty;
+    var stack: std.ArrayList(SymbolFrame) = .empty;
+    defer stack.deinit(allocator);
+    try stack.append(allocator, .{ .node = root });
+    while (stack.pop()) |frame| {
+        const node = frame.node;
+        const locals = if (frame.function_start) |start| module.command_shadows.functions.getPtr(start).? else null;
         switch (node.kind) {
+            // 入れ子の名前付き関数もモジュールのfunclistに登録される。
             .function_definition, .test_definition => try recordDefinition(allocator, node.name, .function, node.is_export, &order, &definitions, &index_by_name),
-            .variable_definition => try recordDefinition(allocator, node.name, .variable, node.is_export, &order, &definitions, &index_by_name),
+            .variable_definition => if (locals) |names|
+                try addShadow(allocator, names, node.name)
+            else
+                try recordDefinition(allocator, node.name, .variable, node.is_export, &order, &definitions, &index_by_name),
             .variable_list_definition => {
                 for (node.arguments) |argument| {
-                    try recordDefinition(allocator, argument.name, .variable, node.is_export, &order, &definitions, &index_by_name);
+                    if (locals) |names|
+                        try addShadow(allocator, names, argument.name)
+                    else
+                        try recordDefinition(allocator, argument.name, .variable, node.is_export, &order, &definitions, &index_by_name);
                 }
+            },
+            .import => if (effectiveImportTarget(module, node.span.start)) |target| {
+                if (frame.function_start) |start|
+                    function_imports[target] = .{ .module = module.index, .start = start }
+                else
+                    try top_level_imports.append(allocator, target);
             },
             else => {},
         }
+        const function_start = switch (node.kind) {
+            .function_definition, .test_definition, .anonymous_function => start: {
+                const start = node.span.source_start;
+                try module.command_shadows.functions.put(allocator, start, .empty);
+                break :start start;
+            },
+            else => frame.function_start,
+        };
         var child_index = node.children.len;
         while (child_index > 0) {
             child_index -= 1;
-            try stack.append(allocator, node.children[child_index]);
+            try stack.append(allocator, .{ .node = node.children[child_index], .function_start = function_start });
         }
     }
     return .{
         .order = try order.toOwnedSlice(allocator),
         .definitions = try definitions.toOwnedSlice(allocator),
+        .top_level_imports = try top_level_imports.toOwnedSlice(allocator),
     };
+}
+
+/// 関数内取り込みのトップレベル文は、取り込み元と同じ関数へ展開される。
+/// 展開先の関数定義内での取り込みは、その関数へ別に展開される。
+fn followFunctionImports(
+    allocator: std.mem.Allocator,
+    modules: []*LoadedModule,
+    symbols: []const ModuleSymbols,
+    entry: u32,
+    function_imports: []?FunctionSite,
+) !void {
+    var pending: std.ArrayList(u32) = .empty;
+    defer pending.deinit(allocator);
+    for (modules, function_imports) |module, site| {
+        if (site != null) try pending.append(allocator, module.index);
+    }
+    while (pending.pop()) |index| {
+        const site = function_imports[index].?;
+        if (index != entry) {
+            const locals = modules[site.module].command_shadows.functions.getPtr(site.start).?;
+            for (symbols[index].order, symbols[index].definitions) |name, definition| {
+                if (definition.kind == .variable) try addShadow(allocator, locals, name);
+            }
+        }
+        for (symbols[index].top_level_imports) |target| {
+            if (function_imports[target] != null) continue;
+            function_imports[target] = site;
+            try pending.append(allocator, target);
+        }
+    }
+    for (modules, function_imports) |module, owner| {
+        const site = owner orelse continue;
+        if (module.index == entry) continue;
+        module.command_shadows.root = modules[site.module].command_shadows.functions.get(site.start).?;
+    }
+}
+
+fn addShadow(allocator: std.mem.Allocator, names: *parser.CommandShadowNames, name: []const u8) !void {
+    if (!names.contains(name)) try names.put(allocator, try allocator.dupe(u8, name), {});
 }
 
 fn recordDefinition(

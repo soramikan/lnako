@@ -73,6 +73,7 @@ fn variantForSite(loader: *Loader, target: u32, ambient: token_mod.Mode, site_pa
         .builtin_commands = &builtin_catalog.function_names,
         .has_exported_range_function = loader.has_exported_range_function,
         .imported_commands = target_module.imported_commands,
+        .command_shadows = target_module.command_shadows,
     }) catch |err| {
         try loader.importDiagnosticAt(site_span, site_path, "循環取り込みの再展開コピーを文脈の構文モードで解析できません");
         return err;
@@ -125,6 +126,7 @@ fn variantForSite(loader: *Loader, target: u32, ambient: token_mod.Mode, site_pa
             .builtin_commands = &builtin_catalog.function_names,
             .has_exported_range_function = loader.has_exported_range_function,
             .imported_commands = target_module.imported_commands,
+            .command_shadows = target_module.command_shadows,
         }) catch |err| {
             try loader.importDiagnosticAt(site_span, site_path, "循環取り込みの再展開コピーを文脈の構文モードで解析できません");
             return err;

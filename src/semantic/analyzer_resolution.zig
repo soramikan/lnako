@@ -23,7 +23,16 @@ pub fn resolveReference(self: *Analyzer, node: *ast.Node, module_index: u32, sco
     const name = if (callable) node.name else node.value;
     if (name.len == 0) return;
     var pkg_ctx = try package_commands.DeclaredCommandContext.init(self, module_index, node, name, callable);
-    if (self.resolveSymbol(module_index, scope, name, node.span)) |symbol| {
+    if (self.resolveSymbol(module_index, scope, name, node.span)) |lexical| {
+        var symbol = lexical;
+        if (node.imported_condition_call and lexical.kind == .parameter) {
+            // 公式は条件のfuncトークンを公開関数へ結び付ける。同名の
+            // 仮引数を指す通常の値参照や動的呼出しの束縛は変えない。
+            const module_scope = self.modules.items[module_index].scope;
+            if (self.resolveSymbol(module_index, module_scope, name, node.span)) |candidate| {
+                if (candidate.kind == .function or candidate.kind == .test_function) symbol = candidate;
+            }
+        }
         if (try pkg_ctx.checkMatchedSymbol(self, module_index, scope, node, name, callable, symbol)) return;
         // 候補が関数なら実引数付きの呼出しとして従来どおり解決する。
         // 変数・定数など関数以外なら、保留した実引数を診断する。
