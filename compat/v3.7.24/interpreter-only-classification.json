@@ -7,7 +7,7 @@
   "source": {
     "path": "compat/v3.7.24/evidence.json",
     "schemaVersion": 2,
-    "sha256": "902ff752ecb63a2fdf2b4496f02191d66fe0ca8db95f2bf282b2dc64b9f76d33"
+    "sha256": "c52a3b5b58bd9c70486baedd5748b83709511453c4a2ff42e36389dec23459a0"
   },
   "interpretation": "fixtureCoverageState=interpreter-onlyはinterpreter fixtureだけが明示関連付けされた状態であり、実装完了・AOT実行・公式等価性・verified証拠を意味しない",
   "scope": {

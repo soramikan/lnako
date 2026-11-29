@@ -155,8 +155,9 @@ pub fn resolveReference(self: *Analyzer, node: *ast.Node, module_index: u32, sco
     // 静的に読み取れる動的命令（package/ESM pluginのalias）は、`.word`
     // の戻り値候補でも実引数付き呼出しとして従来どおり束縛する。任意名を
     // 受理するcatch-allは読み取れた命令ではないため候補にしない。
+    // 関数参照として受理した裸の命令名も、同じ配送先へ束縛する。
     const pending_word_candidate = node.kind == .word and node.pending_return_arguments;
-    if (callable or pending_word_candidate) {
+    if (callable or pending_word_candidate or node.function_pointer_argument) {
         const module_input = self.inputs[module_index];
         // 直接取り込んだ ESM/native plugin は、取り込み位置以降の未知命令を
         // 実行時登録へ委ねる。戻る直前の候補も同じ可視範囲で動的命令へ
@@ -233,7 +234,7 @@ fn markFunctionPointerArguments(self: *Analyzer, module_index: u32, scope: Scope
                 }
             },
             .word => {
-                if (try wordIsFunctionReference(self, module_index, scope, argument)) {
+                if (wordIsFunctionReference(self, module_index, scope, argument)) {
                     argument.function_pointer_argument = true;
                 } else {
                     try reportFunctionPointerArgument(self, module_index, argument, call_name, symbol, slot);
@@ -245,14 +246,15 @@ fn markFunctionPointerArguments(self: *Analyzer, module_index: u32, scope: Scope
 }
 
 /// 裸の単語が公式の`func`トークン（funclist登録名）に相当するか。
-fn wordIsFunctionReference(self: *Analyzer, module_index: u32, scope: ScopeId, argument: *ast.Node) !bool {
+fn wordIsFunctionReference(self: *Analyzer, module_index: u32, scope: ScopeId, argument: *ast.Node) bool {
     if (self.resolveSymbol(module_index, scope, argument.value, argument.span)) |symbol| {
         return symbol.kind == .function or symbol.kind == .test_function;
     }
     if (self.function_builtins.get(argument.value) != null) return true;
+    // 組み込みの値は、動的命令の任意名許可があっても関数参照にしない。
+    if (self.builtins.get(argument.value) != null) return false;
     const input = self.inputs[module_index];
-    if (try dynamic_commands.bindsWithFallbacks(self.allocator, input.allows_dynamic_commands, input.allows_dynamic_commands_from, input.dynamic_command_aliases, argument.value, argument.span.start) != null) return true;
-    return false;
+    return dynamic_commands.binds(input.allows_dynamic_commands, input.allows_dynamic_commands_from, input.dynamic_command_aliases, argument.value, argument.span.start) != null;
 }
 
 fn reportFunctionPointerArgument(self: *Analyzer, module_index: u32, argument: *ast.Node, call_name: []const u8, symbol: Symbol, slot: usize) !void {
