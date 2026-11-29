@@ -947,6 +947,55 @@
     "source": "A=[10,20,30]\n「前」と表示してIを0からAの要素数-1まで繰り返す\nIを表示\nここまで\n"
   },
   {
+    "id": "loop-josi-chained-end-issue301",
+    "source": "A=[10,20,30]\nIを0からAの要素数の絶対値まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-implicit-end-issue301",
+    "source": "それは[10,20,30]\nIを0から要素数まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-variadic-end-issue301",
+    "source": "Iで0から1と2を合計-1まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-c-style-end-issue301",
+    "source": "A=[10,20,30]\nIをAの要素数-1からINT(4)まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-c-style-index-end-issue301",
+    "source": "A=[10,20,30]\nIをAの要素数-1から配列複製(A)[2]まで繰り返す\nIを表示\n抜ける\nここまで\n"
+  },
+  {
+    "id": "loop-josi-imported-range-shadow-issue301",
+    "source": "!「./override-range.nako3」を取り込む\n2から3を範囲の配列逆順を反復\nそれを表示\nここまで\n",
+    "files": {
+      "override-range.nako3": "●(XからYを)範囲とは\n[X,Y]で戻る\nここまで\n"
+    }
+  },
+  {
+    "id": "loop-josi-zero-arity-chain-issue301",
+    "source": "Iを0から空配列の要素数まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-c-style-call-value-end-issue301",
+    "source": "●Gとは\nそれは関数\nそれは4\nここまで\nここまで\nA=[10,20,30]\nIをAの要素数-1からG()()まで繰り返す\nIを表示\nここまで\n"
+  },
+  {
+    "id": "loop-josi-imported-builtin-shadow-issue301",
+    "source": "!「./override-count.nako3」を取り込む\n3を要素数の配列逆順を反復\nそれを表示\nここまで\n",
+    "files": {
+      "override-count.nako3": "●(Xを)要素数とは\n[X,9]で戻る\nここまで\n"
+    }
+  },
+  {
+    "id": "loop-josi-provisional-import-shadow-issue301",
+    "source": "!「./override-loop-count.nako3」を取り込む\n3を要素数の絶対値-1回\n「x」を表示\nここまで\n",
+    "files": {
+      "override-loop-count.nako3": "●(Xを)要素数とは\nXで戻る\nここまで\n"
+    }
+  },
+  {
     "id": "for-josi-arg-order-issue118",
     "source": "Nを3まで1から繰り返す\nNを表示\nここまで\n1からNで3まで繰り返す\nNを表示\nここまで\n1までNで5から減繰返す\nNを表示\nここまで\nA=1\nNでAからA+2まで繰り返す\nNを表示\nここまで\n2ずつ1からNで5まで増繰返す\nNを表示\nここまで\nそれ=9\n3回繰り返す\n「{それ}」を表示\nここまで\n「後:{それ}」を表示\n「回数:{回数}」を表示\n"
   },

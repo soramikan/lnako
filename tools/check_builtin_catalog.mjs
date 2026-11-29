@@ -181,6 +181,13 @@ for (const command of catalog.commands) {
   seenFunctionNames.add(command.name);
   functionNames.push(command.name);
 }
+// ループヘッダーでは、標準命令が助詞スロット表に無ければ仮引数なしとして扱う。
+for (const name of functionNames) {
+  const arity = arityByName.get(name);
+  if (!josiByName.has(name) && (arity.count !== 0 || arity.isVariable)) {
+    throw new Error(`引数を持つ標準命令が助詞スロット表にありません: ${name}`);
+  }
+}
 // 代入先の検査には`func token`の完全な一覧を使う。installedGlobalFunctionNamesの
 // 3名も公式では関数名への代入を構文エラーにするため、こちらでは除外しない。
 const assignToFunctionNames = [];
