@@ -77,9 +77,7 @@ validators.validateCatalog(lock, catalog, matrix, standard, implemented, catalog
 
 Object.assign(evidenceEnv, { root, oracleDirectory, staticConstantFixtureIds, standard });
 const records = await records_mod.readFixtureRecords();
-const nativeFixtureIds = new Set(records.filter((record) => record.file === "native-cases.json").map((record) => record.id));
-const aotFixtureIds = new Set(records.filter((record) => record.aot).map((record) => record.id));
-const compatJsFixtureIds = new Set(records.filter((record) => record.file === "compat-js-cases.json").map((record) => record.id));
+const { nativeFixtureIds, aotFixtureIds, compatJsFixtureIds, fixtureInventory } = records_mod.classifyFixtureRecords(records);
 const standardNames = new Set(standard.commands.map((command) => command.name));
 const duplicateNames = validators.duplicateNameSet(standard.commands);
 evidenceEnv.duplicateNames = duplicateNames;
@@ -309,12 +307,7 @@ const evidence = {
   sourceSha256: matrix.sourceSha256,
   commandCount: entries.length,
   duplicateNameCount: duplicateNames.size,
-  fixtureInventory: {
-    total: records.length,
-    nativeAot: aotFixtureIds.size,
-    interpreter: records.filter((record) => !nativeFixtureIds.has(record.id) && !compatJsFixtureIds.has(record.id)).length,
-    compatJs: compatJsFixtureIds.size,
-  },
+  fixtureInventory,
   fixtureCoverageStates: Object.fromEntries(
     ["paired", "interpreter-only", "aot-only", "none", "compat-js-only"].map((state) => [state, entries.filter((entry) => entry.fixtureCoverageState === state).length]),
   ),
