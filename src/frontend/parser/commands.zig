@@ -108,7 +108,11 @@ pub fn resolveCommandName(
         // 演算子が、助詞付きの命令はそのままループの語まで続く場合だけ残る。
         // ループを含まない文は従来どおり式解析・既存の連鎖経路へ流す。
         const command_token = self.peek();
-        const loop_slots = loopCommandSlots(self, command_token, arguments.items);
+        // 暫定解析でヘッダーと分かった後は、保留し続ける引数を再走査しない。
+        const loop_slots = if (in_loop_header and self.provisional_for_imports)
+            null
+        else
+            loopCommandSlots(self, command_token, arguments.items);
         const loop_header = in_loop_header or (loop_slots != null and
             (command_token.josi.len > 0 or helpers.operatorInfo(next_kind) != null) and
             self.atLoopKeywordAfterCommand(1));
@@ -129,9 +133,8 @@ pub fn resolveCommandName(
             const loop_arguments = self.rangeArguments(arguments, chained_calls);
             return try self.parseFor(start, loop_arguments);
         }
-        const select_loop_arguments = loop_header and
-            !isSequenceJosi(command_token.josi) and !isConditionalJosi(command_token.josi) and
-            loop_slots != null;
+        const push_for_loop = loop_header and
+            !isSequenceJosi(command_token.josi) and !isConditionalJosi(command_token.josi);
         const command = self.advance();
         if (std.mem.eql(u8, command.value, "実行速度優先") or std.mem.eql(u8, command.value, "パフォーマンスモニタ適用")) {
             const option = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else try builder.nop(self, start);
@@ -173,9 +176,12 @@ pub fn resolveCommandName(
         // 助詞呼出しは公式`yCallFunc`と同じく、命令の助詞スロットに一致する値だけを
         // 末尾側から取り出し、ループの変数・開始値・終了値などは保留したままにする。
         var no_arguments: [0]*ast.Node = .{};
-        const call_arguments: []*ast.Node = if (command.josi.len == 0 and self.at(.left_paren))
+        // 暫定解析では取り込み先の同名関数の助詞がまだ分からない。
+        // 組み込みの助詞表で引数を分けず、ループの仮の構文木に全て残す。
+        const call_arguments: []*ast.Node = if ((push_for_loop and self.provisional_for_imports) or
+            (command.josi.len == 0 and self.at(.left_paren)))
             no_arguments[0..]
-        else if (select_loop_arguments)
+        else if (push_for_loop and loop_slots != null)
             try takeCommandArguments(self, loop_slots.?, arguments)
         else
             try arguments.toOwnedSlice(self.allocator);
@@ -196,7 +202,6 @@ pub fn resolveCommandName(
         // 積み、次の命令・制御構文へ渡す。連文（『して』等）と条件助詞は文の
         // 区切りなので従来の分岐に委ねる。
         const operator_follows = helpers.operatorInfo(self.peek().kind) != null;
-        const push_for_loop = loop_header and !isSequenceJosi(command.josi) and !isConditionalJosi(command.josi);
         if (push_for_loop) {
             in_loop_header = true;
             // この呼出しから先は、先行する助詞呼出しの深さだけを引き継ぐ。
@@ -428,7 +433,7 @@ fn loopCommandSlots(self: *Parser, command: Token, arguments: []const *ast.Node)
         if (self.provisional_for_imports or !builtin_commands.isKnown(command.value)) return null;
         return .{ .name = command.value, .slot_starts = &.{}, .josi = &.{}, .is_variable = false };
     };
-    // 取り込み先の名前が未確定の暫定解析では、一致しない引数を従来どおり渡す。
+    // 暫定解析での一致はループ引数となる呼出しの先読みにだけ使う。
     // 『Aの配列複製を反復』も従来の未解決語の診断を維持する。
     if (self.provisional_for_imports or std.mem.eql(u8, command.value, "配列複製")) {
         for (arguments) |argument| {

@@ -329,6 +329,41 @@ test "暫定解析だけでは未知の「もし」省略形を最終ASTにし�
     try std.testing.expect(!graph.succeeded());
 }
 
+test "ループ引数の組み込み助詞を暫定解析で確定せず公開関数を取り込む" {
+    const loop = "1を[10,20]の要素数の回\n  「x」を表示\nここまで\n";
+    const source = "!「./lib.nako3」を取り込む\nA=3\nAが判定ならば「T」と表示。違えば「F」と表示\n" ++ loop;
+    const override = "●(XをYの)要素数とは\n  (X+Y[0]-9)で戻る\nここまで\n";
+    var graph = try loadMain(source, predicate ++ override);
+    defer graph.deinit();
+    try std.testing.expect(graph.succeeded());
+    try std.testing.expectEqual(@as(usize, 2), graph.modules.len);
+    var program = try graph.analyze(std.testing.allocator);
+    defer program.deinit();
+    try std.testing.expect(program.succeeded());
+    try expectCallBinding(program, "判定");
+
+    // 取り込んだ関数が助詞を受け取らなければ、最終解析では未解決語になる。
+    var builtin = try loadMain(source, predicate);
+    defer builtin.deinit();
+    try std.testing.expectEqual(@as(usize, 2), builtin.modules.len);
+    try std.testing.expect(!builtin.succeeded());
+    try std.testing.expectEqual(.unresolved_word, builtin.modules[0].parsed.?.diagnostics[0].code);
+}
+
+test "暫定解析の範囲繰り返しの本体からも取り込み文を集める" {
+    const source = "A=3\nAが判定ならば「T」と表示。違えば「F」と表示\n" ++
+        "Iを0から[10,20]の要素数-1まで繰り返す\n" ++
+        "  !「./lib.nako3」を取り込む\n  Iを表示\nここまで\n";
+    var graph = try loadMain(source, predicate);
+    defer graph.deinit();
+    try std.testing.expect(graph.succeeded());
+    try std.testing.expectEqual(@as(usize, 2), graph.modules.len);
+    var program = try graph.analyze(std.testing.allocator);
+    defer program.deinit();
+    try std.testing.expect(program.succeeded());
+    try expectCallBinding(program, "判定");
+}
+
 test "同じ修飾接頭辞を持つ複数の相対moduleは曖昧な修飾名を既知名にしない" {
     var memory = MemoryProvider{ .files = &.{
         .{ .suffix = "main.nako3", .source = "!「./one/lib.nako3」を取り込む\n!「./two/lib.nako3」を取り込む\nA=3\nもしAがlib__二判定ならば「T」と表示。違えば「F」と表示\n" },

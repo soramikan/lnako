@@ -996,6 +996,13 @@
     }
   },
   {
+    "id": "loop-josi-provisional-partial-import-shadow-issue301",
+    "source": "!「./lib.nako3」を取り込む\nA=3\nAが判定ならば「T」と表示。違えば「F」と表示\n1を[10,20]の要素数の回\n  「x」を表示\nここまで\n",
+    "files": {
+      "lib.nako3": "●(XをYの)要素数とは\n  (X+Y[0]-9)で戻る\nここまで\n●(Xが|Xを)判定とは\n  (X=3)で戻る\nここまで\n"
+    }
+  },
+  {
     "id": "for-josi-arg-order-issue118",
     "source": "Nを3まで1から繰り返す\nNを表示\nここまで\n1からNで3まで繰り返す\nNを表示\nここまで\n1までNで5から減繰返す\nNを表示\nここまで\nA=1\nNでAからA+2まで繰り返す\nNを表示\nここまで\n2ずつ1からNで5まで増繰返す\nNを表示\nここまで\nそれ=9\n3回繰り返す\n「{それ}」を表示\nここまで\n「後:{それ}」を表示\n「回数:{回数}」を表示\n"
   },
