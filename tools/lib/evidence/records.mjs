@@ -65,6 +65,19 @@ export async function readFixtureRecords() {
   return records;
 }
 
+export function classifyFixtureRecords(records) {
+  const nativeFixtureIds = new Set(records.filter((record) => record.file === "native-cases.json").map((record) => record.id));
+  const aotFixtureIds = new Set(records.filter((record) => record.aot).map((record) => record.id));
+  const compatJsFixtureIds = new Set(records.filter((record) => record.file === "compat-js-cases.json").map((record) => record.id));
+  const fixtureInventory = {
+    total: records.length,
+    nativeAot: aotFixtureIds.size,
+    interpreter: records.filter((record) => !nativeFixtureIds.has(record.id) && !compatJsFixtureIds.has(record.id)).length,
+    compatJs: compatJsFixtureIds.size,
+  };
+  return { nativeFixtureIds, aotFixtureIds, compatJsFixtureIds, fixtureInventory };
+}
+
 
 export function readFixtureCatalogIds(fixture, file) {
   if (fixture.catalogIds === undefined) return new Map();

@@ -1,5 +1,7 @@
 import { access, readdir, readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
+import { evidenceEnv } from "./lib/evidence/env.mjs";
+import { classifyFixtureRecords, readFixtureRecords } from "./lib/evidence/records.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const currentFiles = [
@@ -88,10 +90,18 @@ if (compatibilityText.includes("attestation snapshotから導出したview") || 
   fail("COMPATIBILITY.mdが廃止したgit snapshot導出viewを現行説明に残しています");
 }
 
-const fixtureInventory = evidence.fixtureInventory;
-if (fixtureInventory?.total !== 864 || fixtureInventory?.nativeAot !== 449 || fixtureInventory?.interpreter !== 425 || fixtureInventory?.compatJs !== 9) {
-  fail("evidence.jsonのfixture inventoryが不一致です");
+Object.assign(evidenceEnv, {
+  root,
+  oracleDirectory: resolve(root, "tests/oracle"),
+  standard: await readJson("compat/v3.7.24/standard-cnako.json"),
+});
+const { fixtureInventory } = classifyFixtureRecords(await readFixtureRecords());
+for (const [name, expected] of Object.entries(fixtureInventory)) {
+  if (evidence.fixtureInventory?.[name] !== expected) {
+    fail(`evidence.jsonのfixture inventoryが不一致です (${name}: expected=${expected}, actual=${evidence.fixtureInventory?.[name]})`);
+  }
 }
+requireText(await read("docs/COMPATIBILITY_EVIDENCE.md"), "[`fixtureInventory`](../compat/v3.7.24/evidence.json)", "COMPATIBILITY_EVIDENCE.md");
 if (dispatchCoverage.scope?.fixtureCount !== 235 || dispatchCoverage.sites?.length !== 4649 ||
     dispatchCoverage.coverage?.unambiguousObservedNativeEntries !== 429 ||
     dispatchCoverage.coverage?.unambiguousObservedNativeUniqueNames !== 427) {
