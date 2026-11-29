@@ -273,21 +273,18 @@ test "ループヘッダーの短い演算連鎖は従来どおり受理する" 
 }
 
 test "ループヘッダーの長い算術演算結果も入れ子上限で拒否する" {
-    // R4: 1回のparseOperatorTailが`+1`を多数連結すると、回数引数が深い
-    // 左入れ子ASTになる。コマンドごとの安い計数では捕まらないため、
-    // ループの語へ到達した時点で引数を1回だけmax_parse_nesting_depthで測る。
-    var source: std.ArrayList(u8) = .empty;
-    defer source.deinit(std.testing.allocator);
-    try source.appendSlice(std.testing.allocator, "A=[10,20,30]\nAの要素数");
-    var index: usize = 0;
-    while (index < 1800) : (index += 1) {
-        try source.appendSlice(std.testing.allocator, "+1");
+    // 優先順位により左辺・右辺へ組み立てた長い演算をどちらも検査する。
+    for ([_][]const u8{ "+1", "*1" }) |operator| {
+        var source: std.ArrayList(u8) = .empty;
+        defer source.deinit(std.testing.allocator);
+        try source.appendSlice(std.testing.allocator, "A=[10,20,30]\nAの要素数+1");
+        for (0..1800) |_| try source.appendSlice(std.testing.allocator, operator);
+        try source.appendSlice(std.testing.allocator, "回\n「x」を表示\nここまで\n");
+        var result = try parse(std.testing.allocator, source.items, "loop-long-arithmetic.nako3");
+        defer result.deinit();
+        try std.testing.expect(!result.succeeded());
+        try std.testing.expectEqual(diagnostic.Code.nesting_too_deep, result.diagnostics[0].code);
     }
-    try source.appendSlice(std.testing.allocator, "回\n「x」を表示\nここまで\n");
-    var result = try parse(std.testing.allocator, source.items, "loop-long-arithmetic.nako3");
-    defer result.deinit();
-    try std.testing.expect(!result.succeeded());
-    try std.testing.expectEqual(diagnostic.Code.nesting_too_deep, result.diagnostics[0].code);
 }
 
 test "既存の長い回数式は新経路の深さ検査で拒否しない" {
@@ -306,4 +303,129 @@ test "既存の長い回数式は新経路の深さ検査で拒否しない" {
     defer result.deinit();
     try std.testing.expect(result.succeeded());
     try std.testing.expect(findFirst(result.root.?, .repeat_times) != null);
+}
+
+test "範囲繰り返しの終了値で助詞呼出しを連鎖させても開始値を保持する" {
+    var result = try parse(std.testing.allocator, "A=[10,20,30]\nIを0からAの要素数の絶対値まで繰り返す\nIを表示\nここまで\n", "loop-range-chained-call.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+    try std.testing.expectEqualStrings("I", repeat.name);
+    try std.testing.expectEqualStrings("0", repeat.children[0].value);
+    const absolute = try expectCall(repeat.children[1], "絶対値");
+    try std.testing.expectEqual(@as(usize, 1), absolute.children.len);
+    const count = try expectCall(absolute.children[0], "要素数");
+    try std.testing.expectEqual(@as(usize, 1), count.children.len);
+    try std.testing.expectEqualStrings("A", count.children[0].value);
+}
+
+test "終了値の呼出しで実引数を省略しても開始値を保持する" {
+    var result = try parse(std.testing.allocator, "それは[10,20,30]\nIを0から要素数まで繰り返す\nIを表示\nここまで\n", "loop-range-implicit-argument.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+    try std.testing.expectEqualStrings("I", repeat.name);
+    try std.testing.expectEqualStrings("0", repeat.children[0].value);
+    const count = try expectCall(repeat.children[1], "要素数");
+    try std.testing.expectEqual(@as(usize, 0), count.children.len);
+}
+
+test "範囲オブジェクトの既存の長い境界式を受理する" {
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(std.testing.allocator);
+    try source.append(std.testing.allocator, '1');
+    for (0..1100) |_| try source.appendSlice(std.testing.allocator, "+1");
+    try source.appendSlice(std.testing.allocator, "から1102の範囲を繰り返す\n1を表示\nここまで\n");
+    var result = try parse(std.testing.allocator, source.items, "loop-long-range-boundary.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const range = try expectCall(findFirst(result.root.?, .function_call) orelse return error.MissingRange, "範囲");
+    try std.testing.expectEqual(@as(usize, 2), range.children.len);
+    _ = try expectBinary(range.children[0], "+", "から");
+    try std.testing.expectEqualStrings("1102", range.children[1].value);
+    try std.testing.expect(findFirst(result.root.?, .for_statement) != null);
+}
+
+test "2万件の可変長引数を順序どおりに取り出す" {
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(std.testing.allocator);
+    try source.appendSlice(std.testing.allocator, "Iで0から");
+    for (0..20000) |index| try source.print(std.testing.allocator, "{d}{s}", .{ index, if (index == 19999) "を" else "と" });
+    try source.appendSlice(std.testing.allocator, "合計-1まで繰り返す\nIを表示\n抜ける\nここまで\n");
+    var result = try parse(std.testing.allocator, source.items, "loop-long-variadic-argument-list.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+    try std.testing.expectEqualStrings("I", repeat.name);
+    try std.testing.expectEqualStrings("0", repeat.children[0].value);
+    const to = try expectBinary(repeat.children[1], "-", "まで");
+    const sum = try expectCall(to.children[0], "合計");
+    try std.testing.expectEqual(@as(usize, 20000), sum.children.len);
+    for (sum.children, 0..) |argument, index| {
+        try std.testing.expectEqual(@as(f64, @floatFromInt(index)), argument.number_value.?);
+    }
+}
+
+test "閉じ括弧に助詞があるC風呼出しを範囲繰り返しの終了値に使う" {
+    for ([_][]const u8{ "INT(4)", "INT(INT(4))" }) |c_call| {
+        const source = try std.fmt.allocPrint(std.testing.allocator, "A=[10,20,30]\nIをAの要素数-1から{s}まで繰り返す\nIを表示\nここまで\n", .{c_call});
+        defer std.testing.allocator.free(source);
+        var result = try parse(std.testing.allocator, source, "loop-range-c-style-end.nako3");
+        defer result.deinit();
+        try std.testing.expect(result.succeeded());
+        const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+        const from = try expectBinary(repeat.children[0], "-", "から");
+        _ = try expectCall(from.children[0], "要素数");
+        const to = try expectCall(repeat.children[1], "INT");
+        try std.testing.expect(to.is_c_style_call);
+        try std.testing.expectEqualStrings("まで", to.josi);
+    }
+}
+
+test "C風呼出しに続く添字の助詞をループヘッダーの先読みで保持する" {
+    var result = try parse(std.testing.allocator, "A=[10,20,30]\nIをAの要素数-1から配列複製(A)[2]まで繰り返す\nIを表示\nここまで\n", "loop-range-c-style-index-end.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+    _ = try expectBinary(repeat.children[0], "-", "から");
+    const to = repeat.children[1];
+    try std.testing.expectEqual(ast.Kind.array_value_reference, to.kind);
+    try std.testing.expectEqualStrings("まで", to.josi);
+    _ = try expectCall(to.children[0], "配列複製");
+}
+
+test "仮引数のない命令を助詞呼出しの連鎖に積んでもループ引数を保持する" {
+    var result = try parse(std.testing.allocator, "Iを0から空配列の要素数まで繰り返す\nIを表示\nここまで\n", "loop-range-zero-arity-call.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+    try std.testing.expectEqualStrings("I", repeat.name);
+    try std.testing.expectEqualStrings("0", repeat.children[0].value);
+    const count = try expectCall(repeat.children[1], "要素数");
+    try std.testing.expectEqual(@as(usize, 1), count.children.len);
+    const array = try expectCall(count.children[0], "空配列");
+    try std.testing.expectEqual(@as(usize, 0), array.children.len);
+}
+
+test "多重関数値呼出しの助詞をループヘッダーの先読みで保持する" {
+    const source = "●Gとは\nそれは関数\nそれは4\nここまで\nここまで\nA=[10,20,30]\nIをAの要素数-1からG()()まで繰り返す\nIを表示\nここまで\n";
+    var result = try parse(std.testing.allocator, source, "loop-range-call-value-end.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const repeat = findFirst(result.root.?, .for_statement) orelse return error.MissingFor;
+    _ = try expectBinary(repeat.children[0], "-", "から");
+    try std.testing.expectEqual(ast.Kind.call_value, repeat.children[1].kind);
+    try std.testing.expectEqualStrings("まで", repeat.children[1].josi);
+}
+
+test "同名の仮引数に組み込み命令の助詞スロットを適用しない" {
+    const source = "●(要素数を)確認とは\n3を要素数の配列逆順を反復\nそれを表示\nここまで\nここまで\n";
+    var result = try parse(std.testing.allocator, source, "loop-same-name-parameter.nako3");
+    defer result.deinit();
+    try std.testing.expect(result.succeeded());
+    const loop = findFirst(result.root.?, .foreach_statement) orelse return error.MissingForeach;
+    const reverse = try expectCall(loop.children[0], "配列逆順");
+    const parameter = try expectCall(reverse.children[0], "要素数");
+    try std.testing.expectEqual(@as(usize, 1), parameter.children.len);
+    try std.testing.expectEqualStrings("3", parameter.children[0].value);
 }

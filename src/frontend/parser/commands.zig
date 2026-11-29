@@ -6,6 +6,7 @@ const builder = @import("builder.zig");
 const expressions = @import("expressions.zig");
 const helpers = @import("helpers.zig");
 const builtin_josi = @import("../builtin_josi.zig");
+const builtin_commands = @import("../builtin_commands.zig");
 
 const Parser = parser_mod.Parser;
 const ParseFailure = parser_mod.ParseFailure;
@@ -27,9 +28,6 @@ pub fn resolveCommandName(
     start: Token,
     arguments: *std.ArrayList(*ast.Node),
     chained_calls: *std.ArrayList(*ast.Node),
-    /// この文で新規のループ引数組み立て経路（`push_for_loop`）を通ったか。
-    /// ループ確定時の深さ検査を、今回追加・変更した経路の引数だけに限定する。
-    loop_argument_path: *bool,
 ) ParseFailure!?*ast.Node {
     // 助詞付きの既知命令名は、公式`yCallFunc`と同じく命令として呼び出し、
     // 結果を次の命令の引数にする（`「abc」の要素数を表示`）。長い連鎖でも
@@ -37,18 +35,19 @@ pub fn resolveCommandName(
     // 同じループヘッダー内で後続の命令を解決する間は、最初に見つけた
     // ループの語までの走査結果を再利用する（長い演算連鎖で再走査しない）。
     var in_loop_header = false;
-    // この新経路が積むループ用呼出しと後続二項演算子を各1段として数える。
-    // 公式`yCall`のスタックと同じ左深いASTになるため、既存の再帰下降上限
-    // （`max_parse_nesting_depth`）を超える長い連鎖を解析前に拒否する。
-    var loop_chain_depth: usize = 0;
     command_loop: while (true) {
-        while (self.isChainedBuiltinCommand(self.peek())) _ = try self.callChainedBuiltinCommand(arguments);
+        if (!in_loop_header and self.isChainedBuiltinCommand(self.peek())) {
+            in_loop_header = !self.provisional_for_imports and self.atLoopKeywordAfterCommand(1);
+            if (!in_loop_header) {
+                while (self.isChainedBuiltinCommand(self.peek())) _ = try self.callChainedBuiltinCommand(arguments);
+            }
+        }
         // 助詞付きの識別子の直後に別の命令名が続く場合、手前は命令ではなく
         // 引数として扱う。例: `201でHを簡易HTTPサーバヘッダ出力`。
         // 「して」などの連文助詞と「には」のコールバック構文は従来どおり
         // その位置の識別子を命令として確定する。条件助詞（`ならば`等）は
         // 命令呼出しを条件文へ昇格させるため、引数として扱わない。
-        if (self.peek().josi.len > 0 and
+        if (!self.isChainedBuiltinCommand(self.peek()) and self.peek().josi.len > 0 and
             !isSequenceJosi(self.peek().josi) and
             !isImplicitCallbackJosi(self.peek().josi) and
             !isConditionalJosi(self.peek().josi) and
@@ -109,11 +108,10 @@ pub fn resolveCommandName(
         // 演算子が、助詞付きの命令はそのままループの語まで続く場合だけ残る。
         // ループを含まない文は従来どおり式解析・既存の連鎖経路へ流す。
         const command_token = self.peek();
-        const loop_header = in_loop_header or ((if (command_token.josi.len > 0)
-            self.atLoopKeywordAfterCommand(1)
-        else
-            helpers.operatorInfo(next_kind) != null and self.atLoopKeywordAfterCommand(1)) and
-            self.commandTakesAnyArgument(command_token, arguments));
+        const loop_slots = loopCommandSlots(self, command_token, arguments.items);
+        const loop_header = in_loop_header or (loop_slots != null and
+            (command_token.josi.len > 0 or helpers.operatorInfo(next_kind) != null) and
+            self.atLoopKeywordAfterCommand(1));
         // 助詞なし識別子の直後が『(』ならC風呼出しの式。公式`yCallFunc`の括弧呼出しは
         // 括弧内の引数だけを使い、直前のスタックを消費しない（`5をF(1)`は『5を』が
         // 未解決の単語になる）。命令として確定せず式の解析へ委ねる
@@ -129,12 +127,11 @@ pub fn resolveCommandName(
         }
         if ((self.identifierValue("増") or self.identifierValue("減")) and self.peekAhead(1).kind == .keyword_repeat) {
             const loop_arguments = self.rangeArguments(arguments, chained_calls);
-            if (loop_argument_path.*) try self.checkLoopArgumentDepth(loop_arguments, start);
             return try self.parseFor(start, loop_arguments);
         }
         const select_loop_arguments = loop_header and
             !isSequenceJosi(command_token.josi) and !isConditionalJosi(command_token.josi) and
-            self.isBuiltinCommandName(command_token.value);
+            loop_slots != null;
         const command = self.advance();
         if (std.mem.eql(u8, command.value, "実行速度優先") or std.mem.eql(u8, command.value, "パフォーマンスモニタ適用")) {
             const option = if (arguments.items.len > 0) arguments.items[arguments.items.len - 1] else try builder.nop(self, start);
@@ -179,7 +176,7 @@ pub fn resolveCommandName(
         const call_arguments: []*ast.Node = if (command.josi.len == 0 and self.at(.left_paren))
             no_arguments[0..]
         else if (select_loop_arguments)
-            try self.takeCommandArguments(command, arguments)
+            try takeCommandArguments(self, loop_slots.?, arguments)
         else
             try arguments.toOwnedSlice(self.allocator);
         const call = try self.makeCommandCall(command, call_arguments);
@@ -201,13 +198,16 @@ pub fn resolveCommandName(
         const operator_follows = helpers.operatorInfo(self.peek().kind) != null;
         const push_for_loop = loop_header and !isSequenceJosi(command.josi) and !isConditionalJosi(command.josi);
         if (push_for_loop) {
-            loop_argument_path.* = true;
-            loop_chain_depth += 1;
-            if (operator_follows) loop_chain_depth += 1;
-            if (self.nesting_depth + loop_chain_depth > parser_mod.max_parse_nesting_depth)
-                return self.fail(.nesting_too_deep, "式や命令の入れ子が深すぎます", self.peek());
             in_loop_header = true;
+            // この呼出しから先は、先行する助詞呼出しの深さだけを引き継ぐ。
+            // 通常の式解析で取り込んだ既存の引数はAST全体の深さ検査に委ねる。
+            var depth: u16 = 1;
+            for (call_arguments) |arg| depth = @max(depth, arg.loop_argument_chain_depth + 1);
+            if (self.nesting_depth + depth > parser_mod.max_parse_nesting_depth)
+                return self.fail(.nesting_too_deep, "式や命令の入れ子が深すぎます", self.peek());
+            call.loop_argument_chain_depth = depth;
             const result = if (operator_follows) try expressions.parseOperatorTail(self, call, 0) else call;
+            if (result != call) result.loop_argument_chain_depth = try self.loopArgumentDepth(result);
             try arguments.append(self.allocator, result);
             // 呼出し結果を引数に取る既知命令が続く場合も、公式と同じく
             // スタックへ積んだまま次の命令を解決する（`Aの要素数-1を表示`）。
@@ -284,15 +284,25 @@ pub fn isKnownCommandName(self: *Parser, value: []const u8) bool {
 
 fn isImportedFunctionName(self: *Parser, value: []const u8) bool {
     for (self.imported_commands) |name| {
-        if (std.mem.eql(u8, name, value)) return !isShadowedImport(self, value);
+        if (std.mem.eql(u8, name, value)) return !isShadowedCommand(self, value);
     }
     return false;
 }
 
-fn isShadowedImport(self: *Parser, value: []const u8) bool {
+fn isShadowedCommand(self: *Parser, value: []const u8) bool {
     var scope = self.command_scope;
     while (scope) |current| : (scope = current.parent) {
         if (current.names.contains(value)) return true;
+    }
+    return false;
+}
+
+fn hasVisibleParameter(self: *Parser, value: []const u8) bool {
+    var scope = self.command_scope;
+    while (scope) |current| : (scope = current.parent) {
+        for (current.parameters) |parameter| {
+            if (std.mem.eql(u8, parameter.name, value)) return true;
+        }
     }
     return false;
 }
@@ -382,7 +392,7 @@ pub const RangeCallParts = struct {
 pub fn rangeCallParts(self: *Parser, command: Token, items: []*ast.Node) ParseFailure!?RangeCallParts {
     if (!std.mem.eql(u8, command.value, "範囲") or
         !self.isBuiltinCommandName(command.value) or
-        self.has_exported_range_function or self.range_parameter_visible or
+        self.has_exported_range_function or hasVisibleParameter(self, command.value) or
         isUserFunctionName(self, command.value)) return null;
 
     const selection = selectRangeArguments(items);
@@ -407,22 +417,26 @@ pub fn rangeCallParts(self: *Parser, command: Token, items: []*ast.Node) ParseFa
     return .{ .call_arguments = call_arguments, .remaining = remaining };
 }
 
-/// 命令の助詞スロットに一致する保留引数が1つ以上あるか。ループヘッダー内でも
-/// 助詞が全く一致しない命令（`Aの配列複製を反復`の『配列複製』など）は
-/// 従来どおり全引数を渡す経路へ戻すための判定に使う。
-pub fn commandTakesAnyArgument(self: *Parser, command: Token, arguments: *std.ArrayList(*ast.Node)) bool {
-    if (isUserFunctionName(self, command.value)) return false;
-    const spec = builtin_josi.findJosi(command.value) orelse return false;
-    if (spec.slot_starts.len == 0) return false;
-    for (arguments.items) |argument| {
-        var slot: usize = 0;
-        while (slot < spec.slot_starts.len) : (slot += 1) {
-            const start = spec.slot_starts[slot];
-            const end = if (slot + 1 < spec.slot_starts.len) spec.slot_starts[slot + 1] else spec.josi.len;
-            if (josiSlotMatches(spec.josi[start..end], argument.josi)) return true;
+/// スロットが既知なら、助詞が一つも一致しなくても不足分を「それ」で補完できる。
+fn loopCommandSlots(self: *Parser, command: Token, arguments: []const *ast.Node) ?builtin_josi.BuiltinJosi {
+    if (!self.isBuiltinCommandName(command.value) or isUserFunctionName(self, command.value) or
+        isShadowedCommand(self, command.value) or isImportedFunctionName(self, command.value) or
+        hasVisibleParameter(self, command.value)) return null;
+    if (self.has_exported_range_function and std.mem.eql(u8, command.value, "範囲")) return null;
+    const spec = builtin_josi.findJosi(command.value) orelse {
+        // 標準命令でスロット表に載らないのは仮引数を持たない命令だけ。
+        if (self.provisional_for_imports or !builtin_commands.isKnown(command.value)) return null;
+        return .{ .name = command.value, .slot_starts = &.{}, .josi = &.{}, .is_variable = false };
+    };
+    // 取り込み先の名前が未確定の暫定解析では、一致しない引数を従来どおり渡す。
+    // 『Aの配列複製を反復』も従来の未解決語の診断を維持する。
+    if (self.provisional_for_imports or std.mem.eql(u8, command.value, "配列複製")) {
+        for (arguments) |argument| {
+            if (josiSlotMatches(spec.josi, argument.josi)) return spec;
         }
+        return null;
     }
-    return false;
+    return spec;
 }
 
 /// 公式`yCallFunc`と同じ助詞スロット順で、保留中の引数から呼出しへ渡す値だけを
@@ -432,41 +446,17 @@ pub fn commandTakesAnyArgument(self: *Parser, command: Token, arguments: *std.Ar
 /// 直後の`parseFor`などが従来どおり助詞で取り出せる。
 /// 保留中の全引数がスロットへ収まる場合は公式の並びと一致するので、
 /// 意味解析の助詞照合を変えないよう元の順序をそのまま返す。
-pub fn takeCommandArguments(self: *Parser, command: Token, arguments: *std.ArrayList(*ast.Node)) ParseFailure![]*ast.Node {
-    const original = try self.allocator.dupe(*ast.Node, arguments.items);
-    // 同名のユーザー定義関数がある場合は、その仮引数の助詞が組み込みと
-    // 異なり得るため、組み込みの助詞スロットを適用しない。
-    if (isUserFunctionName(self, command.value)) {
-        arguments.clearRetainingCapacity();
-        return original;
-    }
-    const spec = builtin_josi.findJosi(command.value) orelse {
-        arguments.clearRetainingCapacity();
-        return original;
-    };
-    if (spec.slot_starts.len == 0) {
-        arguments.clearRetainingCapacity();
-        return original;
-    }
+fn takeCommandArguments(self: *Parser, spec: builtin_josi.BuiltinJosi, arguments: *std.ArrayList(*ast.Node)) ParseFailure![]*ast.Node {
     const slot_count = spec.slot_starts.len;
-    // 可変長の末尾スロットは公式`yCallFunc`と同じく最初に処理し、助詞が一致する
-    // 引数を元の並びのまま全て取り出す（`1と2を合計`）。
-    var variable_arguments: std.ArrayList(*ast.Node) = .empty;
-    defer variable_arguments.deinit(self.allocator);
+    if (slot_count == 0) return &.{};
     const fixed_count = if (spec.is_variable) slot_count - 1 else slot_count;
-    if (spec.is_variable) {
-        const start = spec.slot_starts[slot_count - 1];
-        var index: usize = 0;
-        while (index < arguments.items.len) {
-            if (!josiSlotMatches(spec.josi[start..], arguments.items[index].josi)) {
-                index += 1;
-                continue;
-            }
-            try variable_arguments.append(self.allocator, arguments.orderedRemove(index));
-        }
-    }
-    const assigned = try self.allocator.alloc(?*ast.Node, fixed_count);
+    const variable_josi = if (spec.is_variable) spec.josi[spec.slot_starts[fixed_count]..] else &.{};
+    const assigned = try self.allocator.alloc(?usize, fixed_count);
+    defer self.allocator.free(assigned);
     @memset(assigned, null);
+
+    // 可変長スロットに入る値を除き、固定スロットだけを末尾側から照合する。
+    // 引数の添字を記録しておけば、選ばれなかった引数を複製せずに済む。
     var slot = fixed_count;
     while (slot > 0) {
         slot -= 1;
@@ -475,32 +465,35 @@ pub fn takeCommandArguments(self: *Parser, command: Token, arguments: *std.Array
         var index = arguments.items.len;
         while (index > 0) {
             index -= 1;
-            if (!josiSlotMatches(spec.josi[start..end], arguments.items[index].josi)) continue;
-            assigned[slot] = arguments.orderedRemove(index);
+            const josi = arguments.items[index].josi;
+            if (!josiSlotMatches(spec.josi[start..end], josi) or josiSlotMatches(variable_josi, josi)) continue;
+            if (std.mem.indexOfScalar(?usize, assigned, index) != null) continue;
+            assigned[slot] = index;
             break;
         }
     }
-    var selected_count: usize = variable_arguments.items.len;
+
+    var selected: std.ArrayList(*ast.Node) = .empty;
+    defer selected.deinit(self.allocator);
     for (assigned) |item| {
-        if (item != null) selected_count += 1;
+        if (item) |index| try selected.append(self.allocator, arguments.items[index]);
     }
-    if (selected_count == original.len) {
-        arguments.clearRetainingCapacity();
-        return original;
-    }
-    const selected = try self.allocator.alloc(*ast.Node, selected_count);
-    var position: usize = 0;
-    for (assigned) |item| {
-        if (item) |node| {
-            selected[position] = node;
-            position += 1;
+    if (selected.items.len == 0 and !spec.is_variable) return &.{};
+
+    // 可変長の値は元の順序のまま追加し、残る引数も同じ走査で前詰めする。
+    var remaining: usize = 0;
+    for (arguments.items, 0..) |argument, index| {
+        if (std.mem.indexOfScalar(?usize, assigned, index) != null) continue;
+        if (josiSlotMatches(variable_josi, argument.josi)) {
+            try selected.append(self.allocator, argument);
+        } else {
+            arguments.items[remaining] = argument;
+            remaining += 1;
         }
     }
-    for (variable_arguments.items) |node| {
-        selected[position] = node;
-        position += 1;
-    }
-    return selected;
+    if (remaining == 0) return arguments.toOwnedSlice(self.allocator);
+    arguments.items.len = remaining;
+    return selected.toOwnedSlice(self.allocator);
 }
 
 /// 助詞スロットの異表記一覧に`josi`が一致するか。空文字列の異表記は
@@ -592,11 +585,8 @@ pub fn makeCommandCall(self: *Parser, command: Token, arguments: []*ast.Node) Pa
 
 pub fn parseImplicitCallbackCall(self: *Parser, command: Token, arguments: []const *ast.Node) ParseFailure!*ast.Node {
     const callback_arguments: []ast.Argument = if (self.at(.left_paren)) try self.parseArguments() else &.{};
-    const saved_range_parameter = self.range_parameter_visible;
-    self.range_parameter_visible = saved_range_parameter or helpers.hasRangeParameter(callback_arguments);
-    defer self.range_parameter_visible = saved_range_parameter;
     const saved_command_scope = self.command_scope;
-    const command_scope = self.functionCommandScope(command, true);
+    const command_scope = self.functionCommandScope(command, callback_arguments, true);
     self.command_scope = &command_scope;
     defer self.command_scope = saved_command_scope;
     if (self.at(.eol)) self.skipEols();

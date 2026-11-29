@@ -77,6 +77,9 @@ pub const Node = struct {
     operator: []const u8 = "",
     children: []*Node = &.{},
     arguments: []Argument = &.{},
+    /// ループヘッダーの助詞呼出しと、その直後に組み立てた演算の連鎖の深さ。
+    /// 別の式として解析済みの引数は数えず、通常のAST深さ上限で検査する。
+    loop_argument_chain_depth: u16 = 0,
     is_const: bool = false,
     is_export: bool = false,
     is_async: bool = false,

@@ -30,8 +30,8 @@ const NamespaceTarget = struct { target: u32, ambiguous: bool = false };
 const SymbolFrame = struct { node: *const ast.Node, function_start: ?usize = null };
 const FunctionSite = struct { module: u32, start: usize };
 
-/// 一次解析が「もし」省略形の未知述語で失敗したとき、取り込み文と
-/// `recordImportMode`を失わないための暫定解析を一度だけ行う。
+/// 一次解析で取り込み先の関数が解決できなくても、取り込み文と
+/// `recordImportMode`を失わないよう暫定解析を一度だけ行う。
 /// 得られたASTは最終結果ではなく、モード伝搬後に厳密に再パースされる。
 pub fn retryProvisionalParse(
     loader: *Loader,
@@ -45,7 +45,7 @@ pub fn retryProvisionalParse(
         .forced = forced_mode,
         .initial = initial,
         .builtin_commands = &builtin_catalog.function_names,
-        .provisional_implicit_if = true,
+        .provisional_for_imports = true,
     }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return,

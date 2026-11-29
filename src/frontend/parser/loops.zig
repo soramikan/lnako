@@ -82,12 +82,26 @@ pub fn atForLoopKeywordAhead(self: *Parser, sequence_josi: bool) bool {
 pub fn atLoopKeywordAfterCommand(self: *Parser, start: usize) bool {
     var offset = start;
     var depth: usize = 0;
+    var c_style_call = false;
     while (true) : (offset += 1) {
         const token = self.peekAhead(offset);
         if (depth > 0) {
             switch (token.kind) {
                 .left_paren, .left_bracket, .left_brace => depth += 1,
-                .right_paren, .right_bracket, .right_brace => depth -= 1,
+                .right_paren, .right_bracket, .right_brace => {
+                    depth -= 1;
+                    if (depth == 0 and c_style_call) {
+                        // C風呼出しの助詞は、添字や関数値呼出しも含めた末尾に付く。
+                        if (token.josi.len == 0) {
+                            const next = self.peekAhead(offset + 1).kind;
+                            if (next != .left_bracket and !(token.kind == .right_paren and next == .left_paren)) return false;
+                        } else {
+                            if (helpers.isSequenceJosi(token.josi) or helpers.isConditionalJosi(token.josi) or
+                                helpers.isImplicitCallbackJosi(token.josi)) return false;
+                            c_style_call = false;
+                        }
+                    }
+                },
                 .eol, .eof => return false,
                 else => {},
             }
@@ -109,6 +123,10 @@ pub fn atLoopKeywordAfterCommand(self: *Parser, start: usize) bool {
                     // 添字・プロパティ参照は値として続くため対象外にする。
                     if (token.josi.len == 0) {
                         const next = self.peekAhead(offset + 1).kind;
+                        if (next == .left_paren) {
+                            c_style_call = true;
+                            continue;
+                        }
                         if (helpers.operatorInfo(next) == null and next != .left_bracket and
                             next != .at and next != .property) return false;
                     }
