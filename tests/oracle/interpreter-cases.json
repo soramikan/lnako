@@ -726,6 +726,10 @@
     "source": "●(Xを)倍算とは\n  (X*2)で戻る\nここまで\n●呼出({関数}Fを|Fで)とは\n  F(3)で戻る\nここまで\n倍算を呼出して表示\n倍算(1)を呼出して表示\n呼出({関数}倍算)を表示\n「DONE」と表示\n"
   },
   {
+    "id": "func-pointer-discards-anonymous-argument",
+    "source": "●(Xを)倍算とは\n  (X*2)で戻る\nここまで\n●呼出({関数}Fを)とは\n  F(3)で戻る\nここまで\n倍算(関数()\n  「評価された」と表示\n  1で戻る\nここまで)を呼出して表示\n"
+  },
+  {
     "id": "func-pointer-imported-named-reference",
     "files": {"func-pointer-lib.nako3": "●(Xを)倍算とは\n  (X*2)で戻る\nここまで\n"},
     "source": "!「./func-pointer-lib.nako3」を取り込む\n●呼出({関数}Fを|Fで)とは\n  F(3)で戻る\nここまで\n倍算を呼出して表示\n"

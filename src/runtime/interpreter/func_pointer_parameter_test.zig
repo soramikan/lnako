@@ -57,6 +57,22 @@ test "『{関数}』仮引数のC風呼出しは捨てる実引数式を評価�
     try std.testing.expectEqualStrings("6\n6\n", output);
 }
 
+test "『{関数}』仮引数のC風呼出しが捨てる無名関数はHIRに生成しない" {
+    const anonymous_argument =
+        "関数()\n" ++
+        "  「評価された」と表示\n" ++
+        "  1で戻る\n" ++
+        "ここまで";
+    const output = try run(
+        function_source ++
+            "倍算(" ++ anonymous_argument ++ ")を呼出して表示\n" ++
+            "G={関数}倍算\n" ++
+            "G(" ++ anonymous_argument ++ ")を呼出して表示\n",
+    );
+    defer std.testing.allocator.free(output);
+    try std.testing.expectEqualStrings("6\n6\n", output);
+}
+
 fn run(source: []const u8) ![]const u8 {
     var parsed = try parser.parse(std.testing.allocator, source, "main.nako3");
     defer parsed.deinit();

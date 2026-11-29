@@ -31,6 +31,38 @@ test "『{関数}』仮引数は裸の関数名を関数参照として印付け
     try std.testing.expect(!flagged.value_reference);
 }
 
+test "『{関数}』仮引数の裸の動的命令名は配送先とフォールバックへ束縛する" {
+    const source = function_source ++ "外部倍算を呼出して表示\n";
+    var parsed = try parser.parse(std.testing.allocator, source, "func-pointer-dynamic.nako3");
+    defer parsed.deinit();
+    try std.testing.expect(parsed.succeeded());
+    var program = try analyzer.analyzeModules(std.testing.allocator, &.{.{
+        .name = "main",
+        .path = "func-pointer-dynamic.nako3",
+        .root = parsed.root.?,
+        .dynamic_command_aliases = &.{
+            .{ .source_namespace = "外部倍算", .dispatch_namespace = "先発__外部倍算", .exact = true },
+            .{ .source_namespace = "外部倍算", .dispatch_namespace = "後発__外部倍算", .import_position = 1, .exact = true },
+        },
+    }});
+    defer program.deinit();
+    try std.testing.expect(program.succeeded());
+    const flagged = try singleFlaggedArgument(std.testing.allocator, parsed.root.?);
+    try std.testing.expectEqual(ast.Kind.word, flagged.node.kind);
+    try std.testing.expect(!flagged.value_reference);
+    for (program.bindings) |binding| {
+        if (binding.node != flagged.node) continue;
+        try std.testing.expectEqual(analyzer.BindingKind.builtin, binding.kind);
+        try std.testing.expect(binding.dynamic_builtin);
+        try std.testing.expect(binding.symbol == null);
+        try std.testing.expectEqualStrings("後発__外部倍算", binding.resolved_name);
+        try std.testing.expectEqual(@as(usize, 1), binding.fallback_names.len);
+        try std.testing.expectEqualStrings("先発__外部倍算", binding.fallback_names[0]);
+        return;
+    }
+    return error.MissingDynamicFunctionBinding;
+}
+
 test "マーカーなしの仮引数は関数参照メタデータを持たない" {
     var parsed = try parser.parse(std.testing.allocator, "●呼出(Fを)\nF(3)で戻る\nここまで\n呼出(1)\n", "plain-parameter.nako3");
     defer parsed.deinit();

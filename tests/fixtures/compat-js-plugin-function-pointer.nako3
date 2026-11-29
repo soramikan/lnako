@@ -1,0 +1,5 @@
+!「compat_plugin_imports.mjs」を取り込む
+●呼出({関数}Fを)とは
+  F("archive.tar.gz")で戻る
+ここまで
+依存拡張子抽出を呼出して表示

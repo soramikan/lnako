@@ -251,6 +251,9 @@ const Lowerer = struct {
     }
 
     fn collectFunctionsEx(self: *Lowerer, node: *ast.Node, module_index: u32, in_expansion: bool) !void {
+        // 関数参照へ置換された呼出しの実引数は意味解析でも評価でも辿らない。
+        // その部分木の無名関数には関数スコープが作られない。
+        if (node.function_pointer_argument) return;
         // 関数内取り込みのインライン展開: 展開子内の関数定義は取り込み先
         // モジュールの文脈（mod__F名）で登録する（公式のグローバル登録相当）。
         if (node.kind == .import and node.expansion.len > 0) {

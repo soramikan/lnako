@@ -128,6 +128,16 @@ try {
     if (aotBridge.stderr) console.error(`AOT stderr:\n${aotBridge.stderr}`);
   }
 
+  // ESMプラグインの裸の命令名を、助詞付き呼出しの関数参照として渡す。
+  const pointerFixture = resolve(root, "tests/fixtures/compat-js-plugin-function-pointer.nako3");
+  const officialPointer = normalize(spawnSync(process.execPath, [officialCli, pointerFixture], options));
+  const interpreterPointer = normalize(spawnSync(executable, ["run", pointerFixture, "--compat-js"], options));
+  if (officialPointer.exitCode !== 0 || officialPointer.stdout.trim() !== ".gz" ||
+      JSON.stringify(officialPointer) !== JSON.stringify(interpreterPointer)) {
+    failures += 1;
+    console.error(`QuickJSプラグインの関数参照差分:\nofficial=${JSON.stringify(officialPointer)}\ninterpreter=${JSON.stringify(interpreterPointer)}`);
+  }
+
   const importFixture = resolve(root, "tests/fixtures/compat-js-plugin-imports.nako3");
   const withoutFlag = spawnSync(executable, ["run", importFixture], options);
   if (withoutFlag.status === 0 || withoutFlag.error != null || !(withoutFlag.stderr ?? "").includes("JavaScriptの取り込みには--compat-jsが必要です")) {
