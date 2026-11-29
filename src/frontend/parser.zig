@@ -660,6 +660,8 @@ pub const Parser = struct {
     pub const popJosiArgument = loops.popJosiArgument;
     pub const parseForeach = loops.parseForeach;
     pub const parseLoopBody = loops.parseLoopBody;
+    const hasProvisionalLoopHeader = loops.hasProvisionalLoopHeader;
+    const parseProvisionalLoop = loops.parseProvisionalLoop;
 
     /// `取込 <expr>` の文頭形式。
     pub fn parseImport(self: *Parser) ParseFailure!*ast.Node {
@@ -792,6 +794,13 @@ pub const Parser = struct {
                 const result = try builder.makeNodeWithChildren(self, .return_statement, start, try builder.copyChildren(self, &.{value}));
                 result.josi = "";
                 return self.finishChained(start, &chained_calls, result);
+            }
+            if ((self.at(.keyword_repeat_count) or self.at(.keyword_repeat_while) or self.at(.keyword_foreach)) and
+                self.hasProvisionalLoopHeader(arguments.items))
+            {
+                const keyword = self.advance();
+                const loop = try self.parseProvisionalLoop(start, keyword, arguments.items);
+                return self.finishChained(start, &chained_calls, loop);
             }
             if (self.at(.keyword_repeat_count)) {
                 const keyword = self.advance();

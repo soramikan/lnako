@@ -160,6 +160,36 @@ pub fn parseWhile(self: *Parser, start: Token, condition: *ast.Node) ParseFailur
     return result;
 }
 
+pub fn hasProvisionalLoopHeader(self: *Parser, arguments: []const *ast.Node) bool {
+    if (!self.provisional_for_imports) return false;
+    for (arguments) |argument| {
+        if (argument.loop_argument_chain_depth != 0) return true;
+    }
+    return false;
+}
+
+/// 取り込み先の命令が未確定の間は、ヘッダーの助詞を割り当てずに
+/// 引数列と本体を残す。取り込み辺を集めた後で通常のループ構文を解析する。
+pub fn parseProvisionalLoop(self: *Parser, start: Token, keyword: Token, arguments: []const *ast.Node) ParseFailure!*ast.Node {
+    if (keyword.kind == .keyword_repeat_count) {
+        if (self.at(.comma)) _ = self.advance();
+        if (self.at(.keyword_repeat)) _ = self.advance();
+    } else if (keyword.kind == .keyword_repeat_while) {
+        self.skipCommas();
+        if (self.at(.keyword_repeat)) _ = self.advance();
+    }
+    const body = try self.parseLoopBody(switch (keyword.kind) {
+        .keyword_repeat_count => "『回』繰り返し",
+        .keyword_repeat_while => "『間』繰り返し",
+        .keyword_foreach => "『反復』文",
+        else => "『繰り返す』文",
+    });
+    const children = try self.allocator.alloc(*ast.Node, arguments.len + 1);
+    @memcpy(children[0..arguments.len], arguments);
+    children[arguments.len] = body;
+    return builder.makeNodeWithChildren(self, .block, start, children);
+}
+
 pub fn parseFor(self: *Parser, start: Token, arguments: []const *ast.Node) ParseFailure!*ast.Node {
     var direction: ast.LoopDirection = .automatic;
     if (self.identifierValue("増") or self.identifierValue("減")) {
@@ -167,6 +197,7 @@ pub fn parseFor(self: *Parser, start: Token, arguments: []const *ast.Node) Parse
         _ = self.advance();
     }
     const keyword = self.advance();
+    if (hasProvisionalLoopHeader(self, arguments)) return parseProvisionalLoop(self, start, keyword, arguments);
     // 公式`yFor`相当: 助詞で引数を末尾側から取り出す。
     // 『ずつ』(増減繰返のみ)→『まで|を』(終了値)→『から』(開始値)→『を|で』(繰り返し変数)。
     var args: std.ArrayList(*ast.Node) = .empty;
